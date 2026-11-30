@@ -506,6 +506,44 @@ file. The port passes `-D` if `PICAR_AUDIO_IN` is set, checks the tool
 status, and validates the file. A WAV with nonzero frames could still
 contain silence. Speak during recording and listen to confirm the route.
 
+**Trace a USB microphone through the stack.** Run these commands on the target.
+
+```sh
+sudo usb -avvv
+sudo slog2info -b io_snd | grep -E 'BLOCK_TRANSFER|audio_build_interface'
+```
+
+The bench microphone `08bb:2902` enumerated with a mono input endpoint
+at `0x82`, on interface 1, alternate setting 1. `io-snd` attached to it
+and failed to create its PCM node. The port includes an explicit direct
+capture option for this device. Build with `make usb-mic` and bundle
+with `--usb-mic build/picar-usb-mic`.
+
+```c native/usb_mic.c
+int status = usbd_setup_isochronous_stream(urb, URB_DIR_IN | URB_ISOCH_ASAP
+                                           | URB_SHORT_XFER_OK, 0, bytes,
+                                           PACKET_BYTES * PACKETS_PER_REQUEST, packets,
+                                           PACKETS_PER_REQUEST);
+if (status == 0) {
+    status = usbd_io(urb, pipe, completed, ready, 1000);
+}
+```
+
+`usbd_io()` submits the USB request block to the QNX USB manager. The
+completion callback posts a semaphore. Once it arrives, the recording
+thread inspects each USB packet's actual length and status, then writes
+the PCM samples. This device needs root access to the USB manager on the
+Quick Start image.
+
+```sh
+sudo python3 -m qnx_picar --hardware record usb-mic.wav --seconds 1 --usb-mic
+python3 -c "import wave; w=wave.open('usb-mic.wav','rb'); print(w.getparams()); w.close()"
+```
+
+**Checkpoint** One second contains 48,000 frames of mono 16-bit PCM.
+The microphone is capture-only. Playback uses a separate audio endpoint.
+[QNX endpoint I/O](https://www.qnx.com/developers/docs/qnxeverywhere/com.qnx.doc.qpg/topic/driver_USB_IO_endpoints.html)
+
 ## 11. Follow camera data through QNX pulses
 
 On QNX, a camera capture path starts at a configured Sensor Framework unit.
@@ -524,6 +562,13 @@ Camera Module 3 and certain USB cameras. On the bench PiCar, Sensor
 Framework listed units 1 and 2 only. Unit 1 printed the viewfinder
 status and steady channel averages from its color bars.
 [QNX camera units and drivers](https://qnx.com/developers/docs/qnxeverywhere/com.qnx.doc.target_images/topic/qsti/next-steps.html#camera)
+
+On the bench, the attached OV5647 reported its chip ID over its control
+bus at `/dev/i2c4`, address `0x36`. Capturing pixels also needs a QNX
+sensor driver that configures that module and the Pi's CSI receiver.
+The Linux `Picamera2` script depends on the Raspberry Pi OS camera
+drivers.
+[QNX external camera driver model](https://www.qnx.com/developers/docs/qnxeverywhere/com.qnx.doc.qpg/topic/driver_Camera_sensor.html)
 
 The port's optional snapshot helper opens a camera unit, requests
 RGB8888, then creates its own QNX receive channel. After `ConnectAttach()`,
@@ -575,8 +620,42 @@ The supplied QNX event sample runs directly on the target. On your host,
 `make camera` requires `camera/camera_api.h` and `libcamapi` for the
 SDP target architecture. Add `--camera build/picar-snapshot` when
 creating the bundle. On the Pi, run
-`python3 -m qnx_picar --hardware snapshot frame.ppm --unit 3` with a
-configured camera at unit 3.
+`python3 -m qnx_picar --hardware snapshot frame.ppm --unit 1`. The
+bench capture produced a 1280×720 P6 image. Substitute a physical unit
+listed by the QNX example when available.
+
+**Exercise** Stream MJPEG from that same viewfinder.
+
+```sh
+python3 -m qnx_picar --hardware stream --unit 1
+```
+
+From the workstation, tunnel port 8080 over SSH and open
+`http://127.0.0.1:8080/` in the browser.
+
+```sh
+ssh -N -L 8080:127.0.0.1:8080 qnxuser@qnxpi.local
+```
+
+The Python client reads consecutive RGB frames from a pipe, encodes
+them with TurboJPEG, and shares each JPEG with connected browsers. The
+server exposes a single frame at `/snapshot.jpg` and continuous
+multipart JPEGs at `/stream.mjpg`. Every browser shares one Sensor
+Framework session and one encoder.
+
+```python qnx_picar/stream.py
+while True:
+    jpeg = encoder.encode(*read_frame(pipe))
+    with self.condition:
+        self.sequence += 1
+        self.jpeg = jpeg
+        self.condition.notify_all()
+```
+
+The capture worker advances the sequence once per encoded frame. A
+browser waits for the sequence to change before it sends another
+multipart segment. The worker keeps the latest frame ready while a slow
+client can skip earlier frames.
 
 ## 12. Trace a complete drive
 

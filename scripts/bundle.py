@@ -11,12 +11,12 @@ ROOT = Path(__file__).resolve().parent.parent
 
 
 def deployment_mode(entry):
-    if entry.name == "picar-qnx/picar-snapshot":
+    if entry.name in ("picar-qnx/picar-snapshot", "picar-qnx/picar-usb-mic"):
         entry.mode = 0o755
     return entry
 
 
-def bundle(output, native=None, camera=None, archive=None):
+def bundle(output, native=None, camera=None, archive=None, usb_mic=None):
     output = output.resolve()
     if output.exists():
         raise FileExistsError(f"output already exists: {output}")
@@ -29,10 +29,11 @@ def bundle(output, native=None, camera=None, archive=None):
         copy2(ROOT / "LICENSE", staged / "LICENSE")
         if native:
             copy2(native, staged / "libpicar-qnx.so")
-        if camera:
-            helper = staged / "picar-snapshot"
-            copy2(camera, helper)
-            helper.chmod(0o755)
+        for source, name in ((camera, "picar-snapshot"), (usb_mic, "picar-usb-mic")):
+            if source:
+                helper = staged / name
+                copy2(source, helper)
+                helper.chmod(0o755)
         staged.rename(output)
     if archive:
         archive = archive.resolve()
@@ -53,7 +54,8 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--native", type=Path)
     parser.add_argument("--camera", type=Path)
+    parser.add_argument("--usb-mic", type=Path)
     parser.add_argument("--archive", type=Path)
     parser.add_argument("--output", type=Path, default=ROOT / "dist/picar-qnx")
     args = parser.parse_args()
-    print(bundle(args.output, args.native, args.camera, args.archive))
+    print(bundle(args.output, args.native, args.camera, args.archive, args.usb_mic))

@@ -13,9 +13,10 @@ from time import sleep
 
 from .bus import QnxBus
 from .car import Picarx
-from .media import Music, record_wav, snapshot, sound_file, tone
+from .media import Music, record_usb_mic, record_wav, snapshot, sound_file, tone
 from .navigation import run_feedback
 from .sim import SimBus
+from .stream import serve
 
 SERVO_METHOD = {"steering": "set_dir_servo_angle", "pan": "set_cam_pan_angle",
                 "tilt": "set_cam_tilt_angle"}
@@ -148,16 +149,24 @@ def main(argv=None):
     audio = commands.add_parser("play", help="play a generated tone or a supplied WAV")
     audio.add_argument("name", nargs="?")
     audio.set_defaults(handler=play)
-    wav = commands.add_parser("record", help="capture a WAV from a configured QNX audio input")
+    wav = commands.add_parser("record", help="capture a WAV from a QNX audio input")
     wav.add_argument("path", type=Path)
     wav.add_argument("--seconds", type=number(1, 300, int), default=3)
-    wav.set_defaults(handler=lambda car, args: print(record_wav(args.path, args.seconds)),
+    wav.add_argument("--usb-mic", action="store_true", help="use direct USB capture for 08bb:2902")
+    wav.set_defaults(handler=lambda car, args: print(
+        (record_usb_mic if args.usb_mic else record_wav)(args.path, args.seconds)),
                      media_hardware=True)
     photo = commands.add_parser("snapshot", help="save a PPM from a configured QNX camera unit")
     photo.add_argument("path", type=Path)
     photo.add_argument("--unit", type=number(1, 64, int), default=3)
     photo.set_defaults(handler=lambda car, args: print(snapshot(args.path, args.unit)),
                        media_hardware=True)
+    stream = commands.add_parser("stream", help="serve an MJPEG view of a QNX camera unit")
+    stream.add_argument("--unit", type=number(1, 64, int), default=3)
+    stream.add_argument("--bind", default="127.0.0.1", help="IPv4 address to listen on")
+    stream.add_argument("--port", type=number(1, 65535, int), default=8080)
+    stream.set_defaults(handler=lambda car, args: serve(args.unit, args.bind, args.port),
+                        media_hardware=True)
     args = parser.parse_args(argv)
     if args.hardware and platform.system() != "QNX":
         parser.error("--hardware requires QNX")

@@ -131,14 +131,45 @@ def record_wav(output, seconds=3):
     return output
 
 
+def record_usb_mic(output, seconds=3):
+    """Capture from the tested USB microphone through QNX's USB driver API."""
+    if not 1 <= seconds <= 300 or int(seconds) != seconds:
+        raise ValueError("recording duration must be an integer from 1 to 300 seconds")
+    output = Path(output).resolve()
+    helper = helper_path("PICAR_USB_MIC", "picar-usb-mic")
+    with tempfile.TemporaryDirectory(dir=output.parent, prefix=".picar-mic-") as directory:
+        temporary = Path(directory) / "mic.wav"
+        subprocess.run([helper, str(int(seconds)), str(temporary)], check=True, timeout=seconds + 10)
+        try:
+            with wave.open(os.fspath(temporary), "rb") as wav:
+                if wav.getparams()[:4] != (1, 2, 48_000, seconds * 48_000):
+                    raise OSError("USB microphone helper produced an unexpected WAV format or duration")
+                wav.setpos(wav.getnframes() - 1)
+                if len(wav.readframes(1)) != 2:
+                    raise OSError("USB microphone WAV is truncated")
+        except (wave.Error, EOFError) as exc:
+            raise OSError("USB microphone helper produced an invalid WAV") from exc
+        os.replace(temporary, output)
+    return output
+
+
+def helper_path(variable, name):
+    default = ROOT / name
+    if not default.is_file() and (ROOT / "build" / name).is_file():
+        default = ROOT / "build" / name
+    return os.environ.get(variable, os.fspath(default))
+
+
+def camera_helper():
+    return helper_path("PICAR_CAMERA", "picar-snapshot")
+
+
 def snapshot(output, unit=3):
     """Capture one PPM frame from the optional QNX Camera API helper."""
     output = Path(output).resolve()
-    default = ROOT / "picar-snapshot"
-    helper = os.environ.get("PICAR_CAMERA", os.fspath(default))
     with tempfile.TemporaryDirectory(dir=output.parent, prefix=".picar-camera-") as directory:
         temporary = Path(directory) / "snapshot.ppm"
-        subprocess.run([helper, str(unit), str(temporary)], check=True, timeout=15)
+        subprocess.run([camera_helper(), str(unit), str(temporary)], check=True, timeout=15)
         with temporary.open("rb") as frame:
             if frame.read(3) != b"P6\n":
                 raise OSError("camera helper did not write a P6 PPM frame")
