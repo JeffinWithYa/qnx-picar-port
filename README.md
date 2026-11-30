@@ -8,6 +8,12 @@ Start with the [browser codelab](https://jeffinwithya.github.io/qnx-picar-port/)
 for flashing, deployment, code walkthroughs and a steering PWM exercise.
 The [compatibility matrix](docs/compatibility.md) tracks physical coverage.
 
+On a Raspberry Pi 5 running QNX 8.0, the Robot HAT V4 bench test verified
+steering, camera pan and tilt, both rear motors, grayscale ADC, battery
+readout and ultrasonic echo. The same target ran the QNX camera test
+pattern and generated a WAV. The stock CSI camera and HAT audio need
+drivers or routes beyond those available on that image.
+
 ## Build and deploy
 
 Install QNX SDP 8.0 with the AArch64 compiler, Git, GNU Make and Python 3.11

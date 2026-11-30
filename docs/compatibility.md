@@ -7,15 +7,42 @@ samples require the QNX image's multimedia device drivers.
 
 | Peripheral | QNX path | Coverage |
 | --- | --- | --- |
-| Camera pan and tilt, steering | HAT P0, P1 and P2 via I²C PWM timer 0 | Byte mapping and calibration tested in simulation. |
-| Rear drive motors, HAT V4 | BCM 23/24 direction and P13/P12 PWM | GPIO direction, PWM writes and shutdown tested in simulation. |
+| Camera pan and tilt, steering | HAT P0, P1 and P2 via I²C PWM timer 0 | All three axes moved and returned to neutral on a V4 kit. Host tests check byte mapping and calibration. |
+| Rear drive motors, HAT V4 | BCM 23/24 direction and P13/P12 PWM | Both wheels spun in each direction and stopped on the raised kit. Host tests check direction, PWM and shutdown. |
 | Rear drive motors, HAT V5 | Motor 1 P12/P13 and motor 2 P14/P15, I²C PWM timer 3 | PWM pairing, break-before-reverse and shutdown tested in simulation. |
-| Grayscale module | HAT A0–A2 via I²C command bytes `0x17`, `0x16`, `0x15` | Host tests validate 12-bit decoding, line and cliff thresholds. |
-| Ultrasonic | D2/BCM 27 trigger, D3/BCM 22 echo | Host tests validate bounded timeout and trigger cleanup. |
-| Battery | HAT A4 ADC, command byte `0x13` | Host tests validate the two independent byte reads and conversion to volts. |
-| Camera | QNX Sensor Framework, optional PPM snapshot client | Stock OV5647 CSI capture requires an appropriate QNX driver. QNX test pattern teaches the frame-ready event path. |
-| Speaker and microphone | QNX `mmrplay` and `arecord`, optional amplifier GPIO | WAV generation is tested. Playback and capture depend on an enumerated QNX device. |
+| Grayscale module | HAT A0–A2 via I²C command bytes `0x17`, `0x16`, `0x15` | All three channels returned samples on the kit. Host tests check 12-bit decoding and line and cliff thresholds. |
+| Ultrasonic | D2/BCM 27 trigger, D3/BCM 22 echo | Repeated echo readings on the kit. Host tests check bounded timeout and trigger cleanup. |
+| Battery | HAT A4 ADC, command byte `0x13` | The kit reported 8.345 V. Host tests check the independent byte reads and conversion to volts. |
+| Camera | QNX Sensor Framework, optional PPM snapshot client | QNX unit 1 delivered test-pattern frames. The stock OV5647 CSI camera was unavailable on the tested image. |
+| Speaker and microphone | QNX `mmrplay` and `arecord`, optional amplifier GPIO | WAV generation passed on QNX. The tested image exposed no playback or capture device. |
 | Vision models, live MJPEG, mobile app and Linux voice helpers | SunFounder Vilib, camera and voice integrations | These remain open on QNX. |
+
+## Raspberry Pi 5 bench run
+
+The target used QNX 8.0.0 on AArch64, Python 3.14, the native I²C library
+and Robot HAT V4 at `0x14`. On November 30, 2026, the deployed port
+reported grayscale counts of `[586, 471, 650]` in `doctor`, and five
+subsequent ultrasonic readings from 132.15 cm to 132.78 cm. These are
+example readings from the bench setup. Set reflectance thresholds on
+your own course before running the motion exercises.
+
+With the rear wheels raised, each servo moved through 0°, +10°, −10°
+and back to 0°. Both rear wheels spun, reversed on the second pulse,
+and stopped. Each pulse ran at 25% duty for 0.45 seconds.
+
+`camera_example2_events` listed the simulator and file playback units.
+The simulator reported `CAMERA_STATUS_VIEWFINDER_ACTIVE` and delivered
+frame events. Use `make camera` with an SDP installation that includes
+the Camera API header and library to build the optional PPM client.
+The SDP used in this run lacked those development files.
+
+`aplay -l` and `arecord -l` listed no PCM devices even though the
+USB-configured sound service and multimedia renderer were running.
+The generated mono 16-bit WAV contained 3,200 samples at 16 kHz.
+`mmrplay` reached the renderer and reported that it could not build
+the playback graph. The QNX guide lists physical camera and USB
+audio options for the Pi 5.
+[QNX Quick Start device configuration](https://qnx.com/developers/docs/qnxeverywhere/com.qnx.doc.target_images/topic/qsti/next-steps.html)
 
 ## Settings
 

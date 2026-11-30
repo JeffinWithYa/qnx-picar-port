@@ -17,9 +17,9 @@ jobs:
       - name: Cross-compile the QNX transport library
         shell: bash
         env:
-          PIDOG_QNX_ENV: ${{ vars.QNX_SDP_ENV }}
+          PICAR_QNX_ENV: ${{ vars.QNX_SDP_ENV }}
         run: |
-          source "${PIDOG_QNX_ENV:-$HOME/qnx800/qnxsdp-env.sh}"
+          source "${PICAR_QNX_ENV:-$HOME/qnx800/qnxsdp-env.sh}"
           make
           test -s build/libpicar-qnx.so
       - name: Verify the runtime can be bundled

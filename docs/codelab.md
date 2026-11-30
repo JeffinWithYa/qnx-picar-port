@@ -175,6 +175,10 @@ seven-bit I²C address. It is separate from the ADC selection byte.
 python3 -m qnx_picar --hardware doctor
 ```
 
+On the Raspberry Pi 5 bench kit, `doctor` reported HAT address `0x14`,
+8.345 V and three grayscale readings. A successful HAT probe checks the
+I²C path. The separate ultrasonic reading exercises GPIO instead.
+
 ```python qnx_picar/hat.py
 with self.bus.lock:
     address = self.address
@@ -441,6 +445,9 @@ arecord -l
 Audio commands need an output or capture endpoint. A supported USB audio
 device is useful if the stock HAT route is absent. A player executable and
 a running audio server can both exist with no compatible audio device.
+On the bench Pi 5, both list commands printed only their headings while
+`io-snd` and `mm-renderer` were running. The generated WAV was valid,
+but `mmrplay` reported that it could not build the playback graph.
 [QNX Quick Start audio configuration](https://qnx.com/developers/docs/qnxeverywhere/com.qnx.doc.target_images/topic/qsti/next-steps.html#audio)
 
 **Generate a WAV on QNX.** This exercise runs with or without a sound card.
@@ -513,8 +520,10 @@ camera_example2_events -u 1
 Wait for `CAMERA_STATUS_VIEWFINDER_ACTIVE` and channel averages. Press a
 key to exit. The PiCar kit's OV5647 module uses CSI. It needs a
 compatible QNX sensor and CSI driver. The Quick Start image documents the
-Camera Module 3 and certain USB cameras. Unit 1 can exercise the event
-path with a generated source. [QNX camera units and drivers](https://qnx.com/developers/docs/qnxeverywhere/com.qnx.doc.target_images/topic/qsti/next-steps.html#camera)
+Camera Module 3 and certain USB cameras. On the bench PiCar, Sensor
+Framework listed units 1 and 2 only. Unit 1 printed the viewfinder
+status and steady channel averages from its color bars.
+[QNX camera units and drivers](https://qnx.com/developers/docs/qnxeverywhere/com.qnx.doc.target_images/topic/qsti/next-steps.html#camera)
 
 The port's optional snapshot helper opens a camera unit, requests
 RGB8888, then creates its own QNX receive channel. After `ConnectAttach()`,
@@ -562,10 +571,10 @@ if (TimerTimeout(CLOCK_MONOTONIC, _NTO_TIMEOUT_RECEIVE, NULL, &timeout, NULL) < 
    of each RGB8888 pixel and writes three RGB bytes per pixel into a PPM.
    The client then returns the buffer for reuse.
 
-The supplied QNX event sample can run without additional SDK headers on
-your host. With Sensor Framework development files installed, run
-`make camera` and add `--camera build/picar-snapshot` when creating the
-bundle. On the Pi, make the helper executable if needed, then run
+The supplied QNX event sample runs directly on the target. On your host,
+`make camera` requires `camera/camera_api.h` and `libcamapi` for the
+SDP target architecture. Add `--camera build/picar-snapshot` when
+creating the bundle. On the Pi, run
 `python3 -m qnx_picar --hardware snapshot frame.ppm --unit 3` with a
 configured camera at unit 3.
 
