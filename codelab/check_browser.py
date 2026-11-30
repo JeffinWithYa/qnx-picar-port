@@ -1,0 +1,100 @@
+"""Verify PiCar lesson navigation, source links and the PWM exercise."""
+
+from functools import partial
+from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from threading import Thread
+
+from playwright.sync_api import expect, sync_playwright
+
+SITE = Path(__file__).resolve().parent.parent / "build/codelab"
+SOURCE = "https://github.com/JeffinWithYa/qnx-picar-port/blob/main/"
+WALKTHROUGHS = (
+    ("Battery ADC", "native/transport.c", "DCMD_I2C_SEND"),
+    ("Grayscale and cliff", "qnx_picar/car.py", "get_grayscale_data("),
+    ("Ultrasonic ranging", "qnx_picar/hat.py", "while not bus.read_pin(echo)"),
+    ("Rear motors", "qnx_picar/motors.py", "self.hat.pwm(inactive, 0)"),
+    ("Feedback and timing", "qnx_picar/navigation.py", "def line_angle("),
+    ("Speaker and microphone", "qnx_picar/media.py", "check=True, timeout=seconds + 10"),
+    ("Camera and QNX pulses", "native/snapshot.c", "MsgReceivePulse("),
+)
+
+
+def desktop(browser, url):
+    context = browser.new_context(viewport={"width": 1440, "height": 960},
+                                  permissions=["clipboard-read", "clipboard-write"])
+    try:
+        page = context.new_page()
+        errors = []
+        page.on("pageerror", lambda error: errors.append(str(error)))
+        page.goto(url)
+        expect(page.locator("[data-lesson]")).to_have_count(13)
+        expect(page.locator("h1")).to_have_text("Boot QNX 8.0 and trace PiCar-X")
+        page.get_by_role("link", name="Start codelab").click()
+        expect(page.get_by_role("heading", name="Flash QNX on the Raspberry Pi")).to_be_visible()
+        expect(page.locator("#progress-label")).to_have_text("1 of 13 complete")
+        page.get_by_role("button", name="Next lesson").click()
+        expect(page.get_by_role("heading", name="Connect and deploy a first script")).to_be_visible()
+        copy = page.get_by_role("button", name="Copy ssh config block")
+        copy.click()
+        expect(copy).to_have_text("Copied")
+        assert page.evaluate("navigator.clipboard.readText()").startswith("Host picar-qnx")
+        page.reload()
+        expect(page.locator("#progress-label")).to_have_text("2 of 13 complete")
+        page.get_by_role("link", name="Steering and camera servos").click()
+        slider = page.get_by_role("slider", name="Target angle")
+        expect(page.locator("#packet-value")).to_have_text("22 01 33")
+        slider.press("End")
+        expect(page.locator("#angle-value")).to_have_text("30°")
+        expect(page.locator("#packet-value")).to_have_text("22 01 77")
+        slider.press("Home")
+        expect(page.locator("#packet-value")).to_have_text("22 00 ee")
+        for lesson, source, signature in WALKTHROUGHS:
+            page.get_by_role("link", name=lesson, exact=True).click()
+            excerpt = page.locator(f'[data-lesson]:visible code[data-source="{source}"]').filter(
+                has_text=signature)
+            expect(excerpt).to_be_visible()
+            expect(excerpt.locator("xpath=../../div").get_by_role("link", name=source)).to_have_attribute(
+                "href", SOURCE + source)
+        assert not errors, errors
+    finally:
+        context.close()
+
+
+def mobile(browser, url):
+    page = browser.new_page(viewport={"width": 375, "height": 812}, is_mobile=True, has_touch=True)
+    try:
+        page.goto(url)
+        toggle = page.get_by_role("button", name="Lessons")
+        expect(toggle).to_be_visible()
+        toggle.click()
+        page.get_by_role("link", name="Camera and QNX pulses").click()
+        expect(page.get_by_role("heading", name="Follow camera data through QNX pulses")).to_be_visible()
+        expect(toggle).to_have_attribute("aria-expanded", "false")
+        assert page.evaluate("document.documentElement.scrollWidth === window.innerWidth")
+        page.get_by_role("button", name="Next lesson").click()
+        expect(page.get_by_role("heading", name="Trace a complete drive")).to_be_visible()
+        page.get_by_role("button", name="Finish codelab").click()
+        expect(page.locator("#finish-notice")).to_have_text("Capstone completed. 11 lessons remain.")
+    finally:
+        page.close()
+
+
+def main():
+    handler = partial(SimpleHTTPRequestHandler, directory=SITE)
+    with ThreadingHTTPServer(("127.0.0.1", 0), handler) as server, sync_playwright() as playwright:
+        thread = Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            url = f"http://127.0.0.1:{server.server_port}/"
+            with playwright.chromium.launch() as browser:
+                desktop(browser, url)
+                mobile(browser, url)
+        finally:
+            server.shutdown()
+            thread.join()
+    print("PiCar-X desktop and mobile codelab checks passed.")
+
+
+if __name__ == "__main__":
+    main()
