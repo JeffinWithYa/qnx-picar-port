@@ -11,12 +11,12 @@ ROOT = Path(__file__).resolve().parent.parent
 
 
 def deployment_mode(entry):
-    if entry.name in ("picar-qnx/picar-snapshot", "picar-qnx/picar-usb-mic"):
+    if entry.name in ("picar-qnx/picar-native", "picar-qnx/picar-snapshot", "picar-qnx/picar-usb-mic"):
         entry.mode = 0o755
     return entry
 
 
-def bundle(output, native=None, camera=None, archive=None, usb_mic=None):
+def bundle(output, native=None, camera=None, archive=None, usb_mic=None, controller=None):
     output = output.resolve()
     if output.exists():
         raise FileExistsError(f"output already exists: {output}")
@@ -26,10 +26,16 @@ def bundle(output, native=None, camera=None, archive=None, usb_mic=None):
         staged.mkdir()
         for package in ("picarx", "qnx_picar"):
             copytree(ROOT / package, staged / package, ignore=ignore_patterns("__pycache__"))
+        lab = staged / "lab"
+        lab.mkdir()
+        for script in ("agent_mission.py", "pidog_survey.py"):
+            copy2(ROOT / "lab" / script, lab)
+        copytree(ROOT / "ros2", staged / "ros2")
         copy2(ROOT / "LICENSE", staged / "LICENSE")
         if native:
             copy2(native, staged / "libpicar-qnx.so")
-        for source, name in ((camera, "picar-snapshot"), (usb_mic, "picar-usb-mic")):
+        for source, name in ((controller, "picar-native"), (camera, "picar-snapshot"),
+                             (usb_mic, "picar-usb-mic")):
             if source:
                 helper = staged / name
                 copy2(source, helper)
@@ -55,7 +61,8 @@ if __name__ == "__main__":
     parser.add_argument("--native", type=Path)
     parser.add_argument("--camera", type=Path)
     parser.add_argument("--usb-mic", type=Path)
+    parser.add_argument("--controller", type=Path)
     parser.add_argument("--archive", type=Path)
     parser.add_argument("--output", type=Path, default=ROOT / "dist/picar-qnx")
     args = parser.parse_args()
-    print(bundle(args.output, args.native, args.camera, args.archive, args.usb_mic))
+    print(bundle(args.output, args.native, args.camera, args.archive, args.usb_mic, args.controller))

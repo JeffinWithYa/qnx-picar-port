@@ -1,11 +1,13 @@
 # PiCar-X on QNX 8
 
 Drive and instrument a SunFounder PiCar-X on a Raspberry Pi running QNX 8.0.
-The port exposes `from picarx import Picarx`, a teaching CLI, native QNX I²C
-commands, and the Quick Start image's `rpi_gpio` interface.
+The C++ controller uses QNX resource managers for I²C and GPIO, and QNX
+timer pulses for its feedback loop. Existing SunFounder Python scripts
+can use the compatibility API `from picarx import Picarx`.
 
 Start with the [browser codelab](https://jeffinwithya.github.io/qnx-picar-port/)
-for flashing, deployment, code walkthroughs and a steering PWM exercise.
+for flashing, native C++ deployment, a chapter per peripheral, an on-device
+llama.cpp mission, and ROS 2 coordination with PiDog.
 The [compatibility matrix](docs/compatibility.md) tracks physical coverage.
 
 On a Raspberry Pi 5 running QNX 8.0, the Robot HAT V4 bench test verified
@@ -24,45 +26,43 @@ git clone https://github.com/JeffinWithYa/qnx-picar-port.git
 cd qnx-picar-port
 source ~/qnx800/qnxsdp-env.sh
 make
-python3 scripts/bundle.py --native build/libpicar-qnx.so --archive build/picar-qnx.tar
+python3 scripts/bundle.py --controller build/picar-native --native build/libpicar-qnx.so --archive build/picar-qnx.tar
 scp build/picar-qnx.tar qnxuser@qnxpi.local:
 ssh qnxuser@qnxpi.local
 tar -xf picar-qnx.tar
 cd picar-qnx
-python3 -m qnx_picar --hardware doctor
+./picar-native --hardware doctor
 ```
 
 Substitute your target's host or IP. On Windows, run
 `call "%USERPROFILE%\qnx800\qnxsdp-env.bat"` from Command Prompt and use
 `make PYTHON=python` and `python scripts\bundle.py` on the host.
-The native compile uses `qcc -Vgcc_ntoaarch64le`.
+The native build uses `q++ -Vgcc_ntoaarch64le` and `qcc` for the C ABI helpers.
 
 ## Run the kit
 
-`doctor` reads the HAT, battery, three ADC channels and range with the
-steering, gimbal and drive motors idle. Use `sensors` to sample repeatedly.
-Use `servo` to position one of `steering`, `pan` or `tilt`.
+`doctor` reads the battery, three ADC channels and range with the servos and
+drive motors idle. Separate `battery`, `grayscale`, and `sonar` commands
+read each device. Use `servo` to position `steering`, `pan` or `tilt`.
 
 ```sh
-python3 -m qnx_picar --hardware sensors --samples 5
-python3 -m qnx_picar --hardware servo pan 20
+./picar-native --hardware grayscale
+./picar-native --hardware --arm servo pan 15
 ```
 
 Before drive tests, read the Robot HAT PCB revision and lift the drive wheels
 clear of the bench. V4 uses direction GPIO plus PWM and V5 uses dual PWM.
-Select your revision with `--hat` or `PICAR_HAT`.
+Select the actual board revision with `--hat`.
 
 ```sh
-python3 -m qnx_picar --hardware --hat v5 drive --speed 20 --seconds 0.4
-python3 -m qnx_picar --hardware --hat v5 stop
+./picar-native --hardware --arm --hat v4 drive 20 0.4
+./picar-native --hardware --hat v4 stop
 ```
 
 A positive speed requests forward. Verify both wheels with the first short
-test. Use `motor-direction 1 -1` or `motor-direction 2 -1` to save an
-individual polarity correction. `follow-line` and `approach` are short
-sensor-guarded examples. Keep `drive` and the feedback examples within
-supervised kit operation. The [codelab](docs/codelab.md) explains the
-threshold and distance checks.
+test. Read the saved polarity and reflectance thresholds with `--config`.
+`follow` and `approach` apply the local sensor and timing checks. See the
+[codelab](docs/codelab.md) for calibration and the supervised floor exercise.
 
 The Python API accepts SunFounder's existing calibration keys via
 `PICAR_CONFIG=/path/to/picar-x.conf`. Calls use linear motor duty and
@@ -87,7 +87,7 @@ cameras as physical sources.
 
 ```sh
 make all camera usb-mic
-python3 scripts/bundle.py --native build/libpicar-qnx.so --camera build/picar-snapshot \
+python3 scripts/bundle.py --controller build/picar-native --native build/libpicar-qnx.so --camera build/picar-snapshot \
   --usb-mic build/picar-usb-mic --archive build/picar-qnx.tar
 ```
 
@@ -115,17 +115,21 @@ USB driver API for the tested `08bb:2902` microphone. Direct access to
 ## Test
 
 ```sh
+make test-native
+./build/picar-native-host --scenario obstacle follow 0.75
+python3 lab/agent_mission.py --controller build/picar-native-host --replay-intent APPROACH_AND_LOOK
 python3 -m unittest discover -s tests -v
 python3 -m qnx_picar doctor
 python3 -m qnx_picar pwm-preview steering 0
 python3 -m qnx_picar --hat v5 follow-line --seconds 0.4
 ```
 
-The CLI defaults to a simulated transport. CI tests exact register writes
-for both HAT versions, reversal and failure cleanup, calibration and
-sensor decisions. The QNX workflow builds the I²C and USB microphone
-helpers on a licensed SDP runner. GitHub Pages builds the codelab from [its source](docs/codelab.md)
-and tests the browser experience before publishing it.
+The native and Python CLIs default to simulated hardware. CI exercises
+both HAT versions, stop paths, and the replayed mission. The QNX workflow
+cross-compiles the controller and transport helpers on a licensed SDP runner.
+GitHub Pages tests the browser lessons before publishing. Chapter 13 runs
+inference on the Pi. Chapter 14 builds the typed ROS 2 nodes on QNX. Use
+the [codelab](docs/codelab.md) for packages and commands.
 
 ## Upstream and license
 

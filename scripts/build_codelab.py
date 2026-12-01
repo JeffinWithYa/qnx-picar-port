@@ -19,7 +19,7 @@ ASSETS = ROOT / "codelab"
 GITHUB = "https://github.com/JeffinWithYa/qnx-picar-port/blob/main/"
 TOPICS = {
     "1": ("Setup", "Flash QNX"),
-    "2": ("Setup", "Connect and copy a script"),
+    "2": ("Setup", "Connect and deploy C++"),
     "3": ("Setup", "Build and deploy"),
     "4": ("Peripherals", "Battery ADC"),
     "5": ("Peripherals", "Grayscale and cliff"),
@@ -30,6 +30,8 @@ TOPICS = {
     "10": ("Multimedia", "Speaker and microphone"),
     "11": ("Multimedia", "Camera and QNX pulses"),
     "12": ("Capstone", "Trace a complete drive"),
+    "13": ("Agent missions", "Run llama.cpp on QNX"),
+    "14": ("Agent missions", "Coordinate over ROS 2"),
 }
 MARKDOWN = MarkdownIt("commonmark").enable("table")
 
@@ -122,6 +124,8 @@ def load_lessons():
             pending = (slug(heading), body)
             continue
         aliases = []
+        if key == "2":
+            aliases.append("2-connect-and-deploy-a-first-script")
         if pending:
             parent, lead = pending
             body = "\n\n".join(part for part in (lead, body) if part)

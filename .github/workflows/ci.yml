@@ -27,6 +27,18 @@ jobs:
           python-version: ${{ matrix.python }}
       - run: python -m compileall -q lab picarx qnx_picar scripts tests
       - run: python -m unittest discover -s tests -v
+      - name: Exercise the C++ control loop and the simulated agent mission
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          make test-native
+          ./build/picar-native-host --scenario obstacle follow 0.75 | grep 'stop=obstacle updates=3'
+          python lab/agent_mission.py --controller build/picar-native-host --replay-intent APPROACH_AND_LOOK
+          if python lab/agent_mission.py --controller build/picar-native-host --replay-intent APPROACH_AND_LOOK --scenario no-echo; then
+            exit 1
+          else
+            test "$?" = 2
+          fi
       - run: python scripts/bundle.py --output build/ci-picar
       - name: Exercise both Robot HAT profiles in the staged bundle
         working-directory: build/ci-picar

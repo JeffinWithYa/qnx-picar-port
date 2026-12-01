@@ -69,3 +69,23 @@ reported that it could not build the playback graph.
 
 See the [PiCar-X documentation](https://docs.sunfounder.com/projects/picar-x-v20/en/latest/)
 for the assembly, pinouts and upstream integrations.
+
+## Native C++ and agent exercises
+
+The C++ controller builds with the QNX AArch64 SDP. On the PiCar it read
+the battery, all three grayscale channels, and ultrasonic range through
+the QNX resource managers. The V4 bench program issued bounded forward
+and reverse pulses, steering and gimbal commands, and explicit zero duty.
+Both HAT profiles and the stop paths also have host tests.
+
+On the QNX Pi 5, the packaged llama.cpp server ran Qwen2.5 0.5B Instruct
+on the CPU. With the marker fixture and simulated motors, the local agent
+approached the stand-off and panned. A missing marker and an unavailable
+ultrasonic echo held the vehicle. A stationary survey selected the pan skill.
+
+Both C++ ROS 2 Jazzy nodes built on QNX. Fast DDS exchanged typed status
+between them on one Pi 5. The two model-backed workers completed approach
+and survey with simulated hardware. A separate run stopped the PiDog peer
+and verified that the active PiCar worker was cancelled after lease loss.
+The physical camera mission requires a supported capture unit. Testing the
+handoff across two boards requires both targets on the same reachable network.

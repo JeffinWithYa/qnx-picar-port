@@ -11,12 +11,14 @@ SITE = Path(__file__).resolve().parent.parent / "build/codelab"
 SOURCE = "https://github.com/JeffinWithYa/qnx-picar-port/blob/main/"
 WALKTHROUGHS = (
     ("Battery ADC", "native/transport.c", "DCMD_I2C_SEND"),
-    ("Grayscale and cliff", "qnx_picar/car.py", "get_grayscale_data("),
-    ("Ultrasonic ranging", "qnx_picar/hat.py", "while not bus.read_pin(echo)"),
-    ("Rear motors", "qnx_picar/motors.py", "self.hat.pwm(inactive, 0)"),
-    ("Feedback and timing", "qnx_picar/navigation.py", "def line_angle("),
-    ("Speaker and microphone", "qnx_picar/media.py", "check=True, timeout=seconds + 10"),
-    ("Camera and QNX pulses", "native/snapshot.c", "MsgReceivePulse("),
+    ("Grayscale and cliff", "native/control.cpp", "Car::grayscale()"),
+    ("Ultrasonic ranging", "native/qnx_io.cpp", "MsgSend("),
+    ("Rear motors", "native/control.cpp", "previous_[0]"),
+    ("Feedback and timing", "native/lab.cpp", "MsgReceivePulse("),
+    ("Speaker and microphone", "native/usb_mic.c", "usbd_io("),
+    ("Camera and QNX pulses", "native/snapshot.c", "camera_enable_viewfinder_event("),
+    ("Run llama.cpp on QNX", "native/perception.cpp", "column_sum += x"),
+    ("Coordinate over ROS 2", "ros2/qnx_robot_mission/src/mission_peer.cpp", "durability_volatile()"),
 )
 
 
@@ -28,19 +30,19 @@ def desktop(browser, url):
         errors = []
         page.on("pageerror", lambda error: errors.append(str(error)))
         page.goto(url)
-        expect(page.locator("[data-lesson]")).to_have_count(13)
-        expect(page.locator("h1")).to_have_text("Boot QNX 8.0 and trace PiCar-X")
+        expect(page.locator("[data-lesson]")).to_have_count(15)
+        expect(page.locator("h1")).to_have_text("Build and control PiCar-X with C++ on QNX")
         page.get_by_role("link", name="Start codelab").click()
         expect(page.get_by_role("heading", name="Flash QNX on the Raspberry Pi")).to_be_visible()
-        expect(page.locator("#progress-label")).to_have_text("1 of 13 complete")
+        expect(page.locator("#progress-label")).to_have_text("1 of 15 complete")
         page.get_by_role("button", name="Next lesson").click()
-        expect(page.get_by_role("heading", name="Connect and deploy a first script")).to_be_visible()
+        expect(page.get_by_role("heading", name="Connect and deploy a first C++ executable")).to_be_visible()
         copy = page.get_by_role("button", name="Copy ssh config block")
         copy.click()
         expect(copy).to_have_text("Copied")
         assert page.evaluate("navigator.clipboard.readText()").startswith("Host picar-qnx")
         page.reload()
-        expect(page.locator("#progress-label")).to_have_text("2 of 13 complete")
+        expect(page.locator("#progress-label")).to_have_text("2 of 15 complete")
         page.get_by_role("link", name="Steering and camera servos").click()
         slider = page.get_by_role("slider", name="Target angle")
         expect(page.locator("#packet-value")).to_have_text("22 01 33")
@@ -74,6 +76,10 @@ def mobile(browser, url):
         assert page.evaluate("document.documentElement.scrollWidth === window.innerWidth")
         page.get_by_role("button", name="Next lesson").click()
         expect(page.get_by_role("heading", name="Trace a complete drive")).to_be_visible()
+        page.get_by_role("button", name="Next lesson").click()
+        expect(page.get_by_role("heading", name="Give the PiCar a local LLM mission")).to_be_visible()
+        page.get_by_role("button", name="Next lesson").click()
+        expect(page.get_by_role("heading", name="Coordinate PiCar and PiDog over ROS 2")).to_be_visible()
         page.get_by_role("button", name="Finish codelab").click()
         expect(page.locator("#finish-notice")).to_have_text("Capstone completed. 11 lessons remain.")
     finally:
