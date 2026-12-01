@@ -164,8 +164,18 @@ def camera_helper():
     return helper_path("PICAR_CAMERA", "picar-snapshot")
 
 
-def snapshot(output, unit=3):
+def physical_camera_unit():
+    """Select the first registered Pi 5 CSI connector, in QSTI unit order."""
+    for unit in (3, 4):
+        if Path(f"/dev/sensor/camera{unit}").exists():
+            return unit
+    raise FileNotFoundError("No CSI camera registered at /dev/sensor/camera3 or camera4")
+
+
+def snapshot(output, unit=None):
     """Capture one PPM frame from the optional QNX Camera API helper."""
+    if unit is None:
+        unit = physical_camera_unit()
     output = Path(output).resolve()
     with tempfile.TemporaryDirectory(dir=output.parent, prefix=".picar-camera-") as directory:
         temporary = Path(directory) / "snapshot.ppm"

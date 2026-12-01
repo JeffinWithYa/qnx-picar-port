@@ -6,7 +6,7 @@ import os
 import subprocess
 from threading import Condition, Thread
 
-from .media import camera_helper
+from .media import camera_helper, physical_camera_unit
 
 PAGE = b"""<!doctype html>
 <html lang="en">
@@ -151,6 +151,8 @@ class CameraRequest(BaseHTTPRequestHandler):
 
 
 def serve(unit, bind="127.0.0.1", port=8080):
+    if unit is None:
+        unit = physical_camera_unit()
     encoder = JpegEncoder()
     try:
         with subprocess.Popen([camera_helper(), str(unit), "-"], stdout=subprocess.PIPE) as process:

@@ -24,8 +24,19 @@ jobs:
           test -s build/picar-native
           test -s build/libpicar-qnx.so
           test -s build/picar-usb-mic
-      - name: Verify the runtime can be bundled
-        run: python3 scripts/bundle.py --controller build/picar-native --native build/libpicar-qnx.so --usb-mic build/picar-usb-mic --output build/qnx-bundle
+      - name: Build the camera components when the Sensor Framework SDK is installed and bundle the runtime
+        shell: bash
+        env:
+          PICAR_QNX_ENV: ${{ vars.QNX_SDP_ENV }}
+        run: |
+          source "${PICAR_QNX_ENV:-$HOME/qnx800/qnxsdp-env.sh}"
+          camera_args=()
+          if [[ -f "$QNX_TARGET/usr/include/camera/external_camera_api.h" ]]; then
+            make camera camera-plugin
+            camera_args=(--camera build/picar-snapshot --camera-plugin build/libov5647_external_camera.so)
+          fi
+          python3 scripts/bundle.py --controller build/picar-native --native build/libpicar-qnx.so \
+            --usb-mic build/picar-usb-mic "${camera_args[@]}" --output build/qnx-bundle --archive build/qnx-bundle.tar
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: qnx8-aarch64-runtime
@@ -33,4 +44,5 @@ jobs:
             build/picar-native
             build/libpicar-qnx.so
             build/picar-usb-mic
+            build/qnx-bundle.tar
           if-no-files-found: error

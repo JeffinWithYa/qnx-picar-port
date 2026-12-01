@@ -1,4 +1,4 @@
-"""Assemble the independent MIT-licensed PiCar-X runtime for deployment."""
+"""Assemble the PiCar-X runtime and its selected hardware helpers for deployment."""
 
 import argparse
 import os
@@ -16,7 +16,8 @@ def deployment_mode(entry):
     return entry
 
 
-def bundle(output, native=None, camera=None, archive=None, usb_mic=None, controller=None):
+def bundle(output, native=None, camera=None, archive=None, usb_mic=None, controller=None,
+           camera_plugin=None):
     output = output.resolve()
     if output.exists():
         raise FileExistsError(f"output already exists: {output}")
@@ -34,6 +35,10 @@ def bundle(output, native=None, camera=None, archive=None, usb_mic=None, control
         copy2(ROOT / "LICENSE", staged / "LICENSE")
         if native:
             copy2(native, staged / "libpicar-qnx.so")
+        if camera_plugin:
+            copy2(camera_plugin, staged / "libov5647_external_camera.so")
+            copy2(ROOT / "scripts/configure_ov5647.py", staged / "configure_ov5647.py")
+            copytree(ROOT / "LICENSES", staged / "LICENSES")
         for source, name in ((controller, "picar-native"), (camera, "picar-snapshot"),
                              (usb_mic, "picar-usb-mic")):
             if source:
@@ -60,9 +65,11 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--native", type=Path)
     parser.add_argument("--camera", type=Path)
+    parser.add_argument("--camera-plugin", type=Path,
+                        help="include the OV5647 Sensor Framework plugin and its license")
     parser.add_argument("--usb-mic", type=Path)
     parser.add_argument("--controller", type=Path)
     parser.add_argument("--archive", type=Path)
     parser.add_argument("--output", type=Path, default=ROOT / "dist/picar-qnx")
     args = parser.parse_args()
-    print(bundle(args.output, args.native, args.camera, args.archive, args.usb_mic, args.controller))
+    print(bundle(**vars(args)))

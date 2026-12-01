@@ -1,0 +1,13 @@
+The OV5647 register settings in native/ov5647_sensor.c are adapted from
+Espressif's esp_cam_sensor component.
+
+Copyright 2025 Espressif Systems (Shanghai) CO LTD
+SPDX-License-Identifier: Apache-2.0
+
+Upstream file:
+https://github.com/espressif/esp-video-components/blob/8dd52950bfcb8767aeebdb86d49e5dae73bb0ba6/esp_cam_sensor/sensors/ov5647/private_include/ov5647_mipi_2lane_24Minput_1920x1080_raw10_30fps.h
+
+The PiCar port changes the output crop, automatic exposure settings and
+transmitter standby sequence for the Raspberry Pi 5 capture pipeline.
+The Apache License, Version 2.0 is provided in Apache-2.0.txt.
+The port's original code is licensed under the MIT license in LICENSE.

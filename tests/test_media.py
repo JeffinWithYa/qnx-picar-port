@@ -5,11 +5,28 @@ import unittest
 from unittest.mock import patch
 import wave
 
-from qnx_picar.media import record_usb_mic
+from qnx_picar.__main__ import main
+from qnx_picar.media import physical_camera_unit, record_usb_mic
 from qnx_picar.stream import read_frame
 
 
 class MediaTests(unittest.TestCase):
+    def test_csi_autodetection_uses_registered_physical_connector(self):
+        with patch.object(Path, "exists", autospec=True, side_effect=lambda p: p.name == "camera4"):
+            self.assertEqual(physical_camera_unit(), 4)
+        with patch.object(Path, "exists", return_value=False):
+            with self.assertRaises(FileNotFoundError):
+                physical_camera_unit()
+
+    def test_camera_command_does_not_acquire_motor_hat(self):
+        with patch("qnx_picar.__main__.platform.system", return_value="QNX"), \
+             patch("qnx_picar.__main__.QnxBus") as bus, \
+             patch("qnx_picar.__main__.serve") as serve:
+            serve.return_value = None
+            self.assertEqual(main(["--hardware", "stream", "--unit", "4"]), 0)
+            bus.assert_not_called()
+            self.assertEqual(serve.call_args.args[0], 4)
+
     def test_camera_pipe_reads_consecutive_frames_without_decoding_pixels(self):
         first = b"\x00\x0a\xff"
         second = b"\xff\x00\x00"

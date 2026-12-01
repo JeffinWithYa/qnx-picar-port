@@ -13,8 +13,10 @@ The [compatibility matrix](docs/compatibility.md) tracks physical coverage.
 On a Raspberry Pi 5 running QNX 8.0, the Robot HAT V4 bench test verified
 steering, camera pan and tilt, both rear motors, grayscale ADC, battery
 readout and ultrasonic echo. The same target recorded a WAV from a USB
-microphone and served QNX test-pattern frames as MJPEG. The stock OV5647
-camera and V4 HAT speaker still need compatible QNX drivers.
+microphone and captured 1536×864 frames from the stock OV5647 ribbon
+camera through QNX Sensor Framework. The native camera client supplies
+both still photos and the browser stream. The V4 HAT speaker needs an
+RP1 I²S audio route.
 
 ## Build and deploy
 
@@ -78,30 +80,45 @@ with Picarx() as car:
 
 ## Camera and microphone
 
-Install the QNX Sensor Framework Base and Camera API SDK packages to
-build the camera client. QNX Quick Start provides unit 1 as a test
-pattern. Run `camera_example2_events` on the Pi to list available units.
-The Raspberry Pi 5 image documents Camera Module 3 and specific USB
-cameras as physical sources.
-[QNX camera configuration](https://qnx.com/developers/docs/qnxeverywhere/com.qnx.doc.target_images/topic/qsti/next-steps.html#camera)
+Install the QNX Sensor Framework Base and Camera API SDK packages on
+the host. Build and deploy the camera-enabled bundle using the steps
+above. The OV5647 plugin runs in the QNX Sensor service on the Raspberry
+Pi 5 Quick Start image. The tested kit uses the CAM/DISP1 connector,
+which the image maps to unit 4 and `/dev/i2c4`.
 
 ```sh
-make all camera usb-mic
+make all camera camera-plugin usb-mic
 python3 scripts/bundle.py --controller build/picar-native --native build/libpicar-qnx.so --camera build/picar-snapshot \
-  --usb-mic build/picar-usb-mic --archive build/picar-qnx.tar
+  --camera-plugin build/libov5647_external_camera.so --usb-mic build/picar-usb-mic --archive build/picar-qnx.tar
 ```
 
-After deployment, try a snapshot and the browser feed with an available unit.
+In the extracted `picar-qnx` directory on the Pi, preview and apply
+the camera settings. Reboot the idle robot to reload the Sensor service.
+For CAM/DISP0 use unit 3. The installer saves the original configuration.
 
 ```sh
-python3 -m qnx_picar --hardware snapshot color-bars.ppm --unit 1
-python3 -m qnx_picar --hardware stream --unit 1
+python3 configure_ov5647.py --unit 4
+sudo python3 configure_ov5647.py --unit 4 --apply
+sudo shutdown -S reboot
+```
+
+Reconnect and run these commands in the deployed directory. The CLI
+selects a registered CSI camera by default. Pass `--unit 4` to select
+the tested port explicitly. Unit 1 is the QNX test pattern.
+
+```sh
+python3 -m qnx_picar --hardware snapshot scene.ppm
+python3 -m qnx_picar --hardware stream
 ```
 
 The stream listens on `127.0.0.1:8080` by default. Run
 `ssh -N -L 8080:127.0.0.1:8080 qnxuser@qnxpi.local` on your workstation
 and open `http://127.0.0.1:8080/`. Substitute your Pi's host name as
-needed. Streaming uses the target's `libturbojpeg.so.0`.
+needed. The server offers a JPEG at `/snapshot.jpg` and consecutive
+MJPEG frames at `/stream.mjpg` using the target's `libturbojpeg.so.0`.
+To restore the original camera configuration, run
+`sudo python3 configure_ov5647.py --unit 4 --rollback --apply` and
+reboot. [Camera driver walkthrough](docs/codelab.md#11-follow-camera-data-through-qnx-pulses)
 
 ```sh
 python3 -m qnx_picar --hardware record mic.wav --seconds 3

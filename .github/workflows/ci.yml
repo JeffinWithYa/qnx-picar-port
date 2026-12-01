@@ -27,6 +27,9 @@ jobs:
           python-version: ${{ matrix.python }}
       - run: python -m compileall -q lab picarx qnx_picar scripts tests
       - run: python -m unittest discover -s tests -v
+      - name: Check OV5647 mode setup and standby after an I2C failure
+        if: runner.os == 'Linux'
+        run: make test-ov5647
       - name: Exercise the C++ control loop and the simulated agent mission
         if: runner.os == 'Linux'
         shell: bash

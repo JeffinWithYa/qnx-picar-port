@@ -18,15 +18,42 @@ static void stop_stream(int signal_number)
     interrupted = 1;
 }
 
+static uint8_t clip_rgb(int scaled)
+{
+    if (scaled <= 0) return 0;
+    if (scaled >= 255 * 256) return 255;
+    return (uint8_t)((scaled + 128) / 256);
+}
+
+static void nv12_row(uint8_t *row, const uint8_t *luma, const uint8_t *uv, unsigned width)
+{
+    for (unsigned x = 0; x < width; ++x) {
+        const int y = 298 * ((int)luma[x] - 16);
+        const int u = (int)uv[x & ~1u] - 128;
+        const int v = (int)uv[(x & ~1u) + 1] - 128;
+        row[3 * x] = clip_rgb(y + 409 * v);
+        row[3 * x + 1] = clip_rgb(y - 100 * u - 208 * v);
+        row[3 * x + 2] = clip_rgb(y + 516 * u);
+    }
+}
+
 static int write_frame(camera_buffer_t *frame, FILE *output)
 {
-    if (!frame->framebuf || frame->frametype != CAMERA_FRAMETYPE_RGB8888) {
+    const bool nv12 = frame->frametype == CAMERA_FRAMETYPE_NV12;
+    if (!frame->framebuf || (!nv12 && frame->frametype != CAMERA_FRAMETYPE_RGB8888)) {
         return EINVAL;
     }
-    unsigned width = frame->framedesc.rgb8888.width;
-    unsigned height = frame->framedesc.rgb8888.height;
-    unsigned stride = frame->framedesc.rgb8888.stride;
-    if (!width || !height || width > 8192 || height > 8192 || stride < 4 * width) {
+    const camera_frame_nv12_t *planes = &frame->framedesc.nv12;
+    unsigned width = nv12 ? planes->width : frame->framedesc.rgb8888.width;
+    unsigned height = nv12 ? planes->height : frame->framedesc.rgb8888.height;
+    unsigned stride = nv12 ? planes->stride : frame->framedesc.rgb8888.stride;
+    if (!width || !height || width > 8192 || height > 8192 ||
+        stride < (nv12 ? width : 4 * width)) {
+        return EINVAL;
+    }
+    if (nv12 && ((width | height) & 1u || planes->uv_stride < width ||
+                 planes->uv_offset < (int64_t)(height - 1) * stride + width ||
+                 planes->uv_stride > (INT64_MAX - planes->uv_offset - width) / height)) {
         return EINVAL;
     }
     uint8_t *row = malloc(3 * width);
@@ -36,10 +63,15 @@ static int write_frame(camera_buffer_t *frame, FILE *output)
     int result = fprintf(output, "P6\n%u %u\n255\n", width, height) < 0 ? EIO : 0;
     for (unsigned y = 0; y < height && result == 0; ++y) {
         const uint8_t *source = frame->framebuf + (size_t)y * stride;
-        for (unsigned x = 0; x < width; ++x) {
-            row[3 * x] = source[4 * x];
-            row[3 * x + 1] = source[4 * x + 1];
-            row[3 * x + 2] = source[4 * x + 2];
+        if (nv12) {
+            const uint8_t *uv = frame->framebuf + planes->uv_offset + (y / 2) * planes->uv_stride;
+            nv12_row(row, source, uv, width);
+        } else {
+            for (unsigned x = 0; x < width; ++x) {
+                row[3 * x] = source[4 * x];
+                row[3 * x + 1] = source[4 * x + 1];
+                row[3 * x + 2] = source[4 * x + 2];
+            }
         }
         if (fwrite(row, 3, width, output) != width) {
             result = EIO;
@@ -61,7 +93,7 @@ static int save_frame(camera_buffer_t *frame, const char *path)
     return finished != 0 && result == 0 ? errno : result;
 }
 
-static int capture(camera_handle_t camera, const char *path)
+static int capture(camera_handle_t camera, const char *path, unsigned settle_frames)
 {
     const int channel = ChannelCreate(_NTO_CHF_PRIVATE);
     if (channel < 0) {
@@ -80,6 +112,7 @@ static int capture(camera_handle_t camera, const char *path)
     if (result == CAMERA_EOK) {
         result = camera_start_viewfinder(camera, NULL, NULL, NULL);
         if (result == CAMERA_EOK) {
+            bool saved_photo = false;
             do {
                 struct _pulse pulse;
                 uint64_t timeout = UINT64_C(5000000000);
@@ -90,14 +123,19 @@ static int capture(camera_handle_t camera, const char *path)
                     camera_buffer_t frame;
                     result = camera_get_viewfinder_buffers(camera, key, &frame, NULL);
                     if (result == CAMERA_EOK) {
-                        result = save_frame(&frame, path);
+                        if (settle_frames > 0) {
+                            --settle_frames;
+                        } else {
+                            result = save_frame(&frame, path);
+                            saved_photo = result == 0 && strcmp(path, "-") != 0;
+                        }
                         int returned = camera_return_buffer(camera, &frame);
                         if (result == 0) {
                             result = returned;
                         }
                     }
                 }
-            } while (!interrupted && result == 0 && strcmp(path, "-") == 0);
+            } while (!interrupted && !saved_photo && result == 0);
             camera_stop_viewfinder(camera);
         }
         camera_disable_event(camera, key);
@@ -129,11 +167,17 @@ int main(int argc, char **argv)
                              CAMERA_MODE_DREAD | CAMERA_MODE_PREAD | CAMERA_MODE_PWRITE,
                              &camera);
     if (result == CAMERA_EOK) {
+        camera_frametype_t format = CAMERA_FRAMETYPE_UNSPECIFIED;
+        result = camera_get_vf_property(camera, CAMERA_IMGPROP_FORMAT, &format);
+        if (result != CAMERA_EOK || format != CAMERA_FRAMETYPE_NV12) {
+            format = CAMERA_FRAMETYPE_RGB8888;
+        }
         result = camera_set_vf_property(camera,
-                                        CAMERA_IMGPROP_FORMAT, CAMERA_FRAMETYPE_RGB8888,
+                                        CAMERA_IMGPROP_FORMAT, format,
                                         CAMERA_IMGPROP_CREATEWINDOW, 0);
         if (result == CAMERA_EOK) {
-            result = capture(camera, argv[2]);
+            // The Pi 5 CSI pipeline queues buffers before exposure settles.
+            result = capture(camera, argv[2], format == CAMERA_FRAMETYPE_NV12 ? 12u : 0u);
         }
         camera_close(camera);
     }

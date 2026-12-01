@@ -2,7 +2,7 @@
 
 Flash QNX, deploy a native AArch64 executable, and follow each PiCar-X peripheral from its QNX interface to something you can see or measure. Finish with a timed drive, an on-device LLM mission, and a ROS 2 handoff to PiDog.
 
-Use a PiCar-X with a Raspberry Pi 5 and Robot HAT, a microSD card, a Linux or Windows workstation, and a local network. Start on the bench with the rear wheels raised. A compatible QNX camera, such as Camera Module 3, lets you run the physical vision exercise. The QNX test pattern exercises capture and streaming. The agent lesson supplies a repeatable marker frame. Bring a second QNX target with the PiDog port for the two-board exercise.
+Use a PiCar-X with a Raspberry Pi 5 and Robot HAT, its stock OV5647 ribbon camera, a microSD card, a Linux or Windows workstation, and a local network. Start on the bench with the rear wheels raised. Chapter 11 brings up the physical camera. The agent lesson supplies a repeatable marker frame for a first run. Bring a second QNX target with the PiDog port for the two-board exercise.
 
 ## 1. Flash QNX on the Raspberry Pi
 
@@ -293,25 +293,50 @@ if (status == 0) {
 
 ## 11. Follow camera data through QNX pulses
 
-```sh
-camera_example2_events
-camera_example2_events -u 1
-```
+The camera ribbon carries two kinds of traffic. I²C sets registers on the OV5647, including its exposure and stream enable. Two high-speed CSI-2 lanes carry the pixels into the Pi 5's RP1 receiver. Reading the chip ID proves the control bus works. Seeing your scene in successive frames also exercises the lanes, DMA buffers, image processor and QNX client.
 
-Unit 1 emits a QNX-generated pattern. The attached stock OV5647 answered on the I²C control bus. The tested image's CSI capture driver supports the IMX708 module. Use a listed, compatible physical camera for the live view. [QNX camera configuration](https://qnx.com/developers/docs/qnxeverywhere/com.qnx.doc.target_images/topic/qsti/next-steps.html#camera)
-
-Stop the vendor sample after its first frame events. On the workstation, install the QNX Sensor Framework Base and Camera API SDK packages, build the native client, and copy it into the deployed directory.
+Install the Sensor Framework Base and Camera API SDK packages in your workstation's QNX SDP. From the repository, build the plugin and native client, then deploy them together. Include any other helpers your deployed exercises use.
 
 ```sh
-make camera
-scp build/picar-snapshot picar-qnx:picar-qnx/
+make all camera camera-plugin usb-mic
+python3 scripts/bundle.py --controller build/picar-native --native build/libpicar-qnx.so \
+  --camera build/picar-snapshot --camera-plugin build/libov5647_external_camera.so \
+  --usb-mic build/picar-usb-mic --archive build/picar-qnx.tar
+scp build/picar-qnx.tar picar-qnx:
 ```
 
 ```sh
-chmod u+x picar-snapshot
-./picar-snapshot 1 frame.ppm
-python3 -m qnx_picar --hardware stream --unit 1
+ssh picar-qnx
+tar -xf picar-qnx.tar
+cd picar-qnx
+python3 configure_ov5647.py --unit 4
+sudo python3 configure_ov5647.py --unit 4 --apply
+sudo shutdown -S reboot
 ```
+
+The first command in the deployed directory previews the configuration diff. On this image, unit 4 is CAM/DISP1 on `/dev/i2c4`; unit 3 is CAM/DISP0 on `/dev/i2c6`. Use the number for your ribbon connector throughout setup. The installer backs up the configuration and registers the OV5647 shared library. At boot, the Sensor service loads it alongside the Pi 5 platform driver. [Installer source](../scripts/configure_ov5647.py) · [QNX external camera and platform drivers](https://www.qnx.com/developers/docs/qnxeverywhere/com.qnx.doc.qpg/topic/driver_Camera_platform_serdes.html)
+
+During initialization the plugin checks the two ID registers at `0x300a` and `0x300b`. It checks again before programming the capture mode. Each access goes through the QNX I²C resource manager. In the excerpt, `DCMD_I2C_SENDRECV` sends the high and low bytes of a register address and reads its value as one transaction. [Sensor initialization and register table](../native/ov5647_sensor.c)
+
+```cpp native/ov5647_camera.cpp
+const int result = devctl(camera.fd, DCMD_I2C_SENDRECV, &message,
+                          sizeof(message.header) + sizeof(message.bytes), nullptr);
+```
+
+The QNX Pi 5 platform arms its receiver after the plugin's start callback returns. The C++ worker waits for that handoff, verifies the active port and RAW10 frame geometry, and configures the D-PHY for the OV5647 lane rate. Only then does it start the sensor. This ordering matters: on the bench, using the image's Module 3 receiver timing produced black buffers despite a successful chip-ID read. The QNX platform owns CSI interrupts, DMA and image processing and delivers 1536×864 NV12 frames on the tested port. [C++ receiver setup](../native/ov5647_link.cpp) · [Stream lifecycle](../native/ov5647_camera.cpp)
+
+Reconnect over SSH and run the native client in the deployed directory. Cover and uncover the lens between shots. Unit 1 is available separately for a generated test pattern.
+
+```sh
+cd ~/picar-qnx
+./picar-snapshot 4 scene.ppm
+python3 -m qnx_picar --hardware snapshot second.ppm
+python3 -m qnx_picar --hardware stream
+```
+
+The CLI selects a registered CSI camera by default. Pass `--unit 4` to either command when you want the CAM/DISP1 connector specifically.
+
+The bench stream delivered 100 distinct 1536×864 JPEGs in 4.23 seconds over loopback. When you repeat the exercise, compare a matte white object and your mission marker in the same light. The bench's low-light sample showed a red cast that can affect color thresholds.
 
 ```c native/snapshot.c
 struct sigevent event;
@@ -320,13 +345,18 @@ SIGEV_PULSE_INIT(&event, connection, -1, _PULSE_CODE_MINAVAIL, 0);
 int result = camera_enable_viewfinder_event(camera, CAMERA_EVENTMODE_READONLY, &key, &event);
 ```
 
-The Sensor Framework delivers a pulse when a buffer is ready. The client borrows the buffer, walks rows by stride, emits RGB bytes and returns the buffer for reuse. A separate helper encodes the frames as JPEG. Tunnel the Pi's loopback port with `ssh -N -L 8080:127.0.0.1:8080 picar-qnx` and open `http://127.0.0.1:8080/`.
+Sensor Framework delivers a pulse on the client's QNX channel when a frame is ready. The pulse wakes the waiting thread. The key identifies which viewfinder buffer it can borrow.
 
 ```c native/snapshot.c
 camera_buffer_t frame;
 result = camera_get_viewfinder_buffers(camera, key, &frame, NULL);
 if (result == CAMERA_EOK) {
-    result = save_frame(&frame, path);
+    if (settle_frames > 0) {
+        --settle_frames;
+    } else {
+        result = save_frame(&frame, path);
+        saved_photo = result == 0 && strcmp(path, "-") != 0;
+    }
     int returned = camera_return_buffer(camera, &frame);
     if (result == 0) {
         result = returned;
@@ -334,9 +364,11 @@ if (result == CAMERA_EOK) {
 }
 ```
 
-The delivery pulse contains a notification. Pixel data stays in the borrowed frame buffer. Returning it even when output fails gives the producer its buffer back.
+The client releases the first NV12 buffers while exposure settles. For each following frame, it reads the luma rows by stride, then locates their shared U/V rows using the chroma offset and chroma stride. It converts the samples to RGB for the PPM. Returning the borrowed buffer even when output fails lets the producer reuse it on the next frame.
 
-**Checkpoint** Capture a 1280×720 PPM and view the changing test pattern in a browser. Keep the stream running while repeating chapter 9.
+On the workstation, run `ssh -N -L 8080:127.0.0.1:8080 picar-qnx` and open `http://127.0.0.1:8080/`. The browser server keeps the native client running and encodes successive frames with TurboJPEG. Compare the current JPEG at `/snapshot.jpg` to the changing scene at `/stream.mjpg`. [Stream implementation](../qnx_picar/stream.py)
+
+**Checkpoint** Move a colored object into view. Confirm it appears in the physical photo and moves in the browser stream, then repeat chapter 9 while streaming. To restore the camera configuration, stop the clients, run `sudo python3 configure_ov5647.py --unit 4 --rollback --apply` in the deployed directory and reboot the idle robot.
 
 ## 12. Trace a complete drive
 
@@ -395,7 +427,7 @@ return allowed[generated.strip()]
 
 The model runs outside the 100 ms control loop. After inference and before each short approach, the mission takes a fresh image. The C++ controller limits motion and applies its range, cliff and timing checks. At sonar stand-off, the car stops and pans.
 
-**Exercise** Run `python3 lab/agent_mission.py --replay-intent APPROACH_AND_LOOK --scenario no-echo`. Confirm that the C++ guard holds. For real motion, fit a compatible camera and add `--hardware --arm --hat v4 --config course.conf --camera-unit 3`. Use a single blue marker attached to a flat obstacle and verify the sonar can see that same obstacle.
+**Exercise** Run `python3 lab/agent_mission.py --replay-intent APPROACH_AND_LOOK --scenario no-echo`. Confirm that the C++ guard holds. For a physical run, verify that the blue marker is visible in a chapter 11 photo and stop the browser stream to release the camera. Add `--hardware --arm --hat v4 --config course.conf --camera-unit 4` for the tested CAM/DISP1 connector. Use a single blue marker attached to a flat obstacle and verify the sonar can see that same obstacle.
 
 ## 14. Coordinate PiCar and PiDog over ROS 2
 

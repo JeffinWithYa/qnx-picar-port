@@ -158,11 +158,11 @@ def main(argv=None):
                      media_hardware=True)
     photo = commands.add_parser("snapshot", help="save a PPM from a configured QNX camera unit")
     photo.add_argument("path", type=Path)
-    photo.add_argument("--unit", type=number(1, 64, int), default=3)
+    photo.add_argument("--unit", type=number(1, 64, int), help="camera unit (default: detected CSI camera)")
     photo.set_defaults(handler=lambda car, args: print(snapshot(args.path, args.unit)),
                        media_hardware=True)
     stream = commands.add_parser("stream", help="serve an MJPEG view of a QNX camera unit")
-    stream.add_argument("--unit", type=number(1, 64, int), default=3)
+    stream.add_argument("--unit", type=number(1, 64, int), help="camera unit (default: detected CSI camera)")
     stream.add_argument("--bind", default="127.0.0.1", help="IPv4 address to listen on")
     stream.add_argument("--port", type=number(1, 65535, int), default=8080)
     stream.set_defaults(handler=lambda car, args: serve(args.unit, args.bind, args.port),
@@ -174,13 +174,16 @@ def main(argv=None):
         parser.error("pwm-preview operates only in simulation")
     if not args.hardware and getattr(args, "media_hardware", False):
         parser.error("capture requires --hardware")
-    bus = QnxBus() if args.hardware else SimBus()
+    bus = None
 
     def interrupt(_signum, _frame):
         raise KeyboardInterrupt
 
     previous = signal.signal(signal.SIGTERM, interrupt)
     try:
+        if args.command in ("snapshot", "stream"):
+            return args.handler(None, args) or 0
+        bus = QnxBus() if args.hardware else SimBus()
         isolated = (tempfile.TemporaryDirectory(prefix="picar-sim-")
                     if not args.hardware and args.config is None else nullcontext())
         with isolated as directory:
@@ -195,7 +198,8 @@ def main(argv=None):
         return 130
     finally:
         signal.signal(signal.SIGTERM, previous)
-        bus.close()
+        if bus is not None:
+            bus.close()
 
 
 if __name__ == "__main__":

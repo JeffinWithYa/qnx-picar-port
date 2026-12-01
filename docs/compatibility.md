@@ -13,7 +13,7 @@ samples require the QNX image's multimedia device drivers.
 | Grayscale module | HAT A0–A2 via I²C command bytes `0x17`, `0x16`, `0x15` | All three channels returned samples on the kit. Host tests check 12-bit decoding and line and cliff thresholds. |
 | Ultrasonic | D2/BCM 27 trigger, D3/BCM 22 echo | Repeated echo readings on the kit. Host tests check bounded timeout and trigger cleanup. |
 | Battery | HAT A4 ADC, command byte `0x13` | The kit reported 8.345 V. Host tests check the independent byte reads and conversion to volts. |
-| Camera | QNX Sensor Framework, PPM and browser MJPEG | Unit 1 produced a 1280×720 PPM, HTTP JPEG, and consecutive MJPEG frames. The stock OV5647 needs a QNX CSI sensor driver. |
+| Camera | Stock OV5647, Pi 5 CSI-2 and QNX Sensor Framework | CAM/DISP1 (unit 4) delivered 1536×864 NV12 scene frames. The native client produces PPM stills and supplies frames to the browser JPEG/MJPEG server. Unit 1 provides a separate 1280×720 QNX test pattern. |
 | USB microphone | QNX `io-usb-otg` and `libusbdi` | The `08bb:2902` microphone recorded mono 16-bit WAV at 48 kHz with the direct USB helper. The stock PCM driver failed to open this device. |
 | Speaker | QNX `mmrplay`, optional amplifier GPIO | WAV generation passed. The tested Pi 5 image has USB audio configured. The V4 HAT's I²S speaker needs an RP1 I²S audio route. |
 | Vision models, mobile app and Linux voice helpers | SunFounder Vilib, camera and voice integrations | These remain open on QNX. |
@@ -31,15 +31,18 @@ With the rear wheels raised, each servo moved through 0°, +10°, −10°
 and back to 0°. Both rear wheels spun, reversed on the second pulse,
 and stopped. Each pulse ran at 25% duty for 0.45 seconds.
 
-`camera_example2_events` listed the simulator and file playback units.
-The simulator reported `CAMERA_STATUS_VIEWFINDER_ACTIVE`. The native
-client built with Sensor Framework Base and Camera API SDK files.
-An I²C identification read on `/dev/i2c4` returned `0x5647` from
-register `0x300a` at address `0x36`. This confirms that the camera
-responds on the control bus. The Quick Start configuration uses an
-IMX708 driver for CSI units 3 and 4. Attempts to open either of those
-units for capture returned status 2.
-[QNX Quick Start camera configuration](https://qnx.com/developers/docs/qnxeverywhere/com.qnx.doc.target_images/topic/qsti/next-steps.html#camera)
+The camera plugin read chip ID `0x5647` at slave address `0x36` on
+`/dev/i2c4`. A frame initially arrived black with the stock receiver
+timing. Setting the RP1 D-PHY for the OV5647's two RAW10 data lanes
+yielded a physical scene through the QNX image processor. Unit 4
+delivered NV12 frames and the native client converted them to RGB PPM.
+After a reboot, two independent opens produced different 1536×864 stills.
+The sensor mode targets 30 fps. The loopback MJPEG client received
+100 distinct JPEGs in 4.23 seconds (about 23 fps). Wi-Fi delivery and
+browser decoding add to this cost. The low-light bench scene showed a
+red cast and visible noise. A calibrated white balance and color chart
+measurement remain open for color-sensitive vision tasks.
+[Camera setup and driver walkthrough](codelab.md#11-follow-camera-data-through-qnx-pulses) · [QNX Quick Start camera configuration](https://qnx.com/developers/docs/qnxeverywhere/com.qnx.doc.target_images/topic/qsti/next-steps.html#camera)
 
 `aplay -l` and `arecord -l` listed no PCM devices even though the
 USB-configured sound service and multimedia renderer were running.
@@ -92,8 +95,8 @@ its simulated range guard stopped the approach. The PiDog selected
 received that acknowledgment over Fast DDS UDPv4. In a second two-board
 run, the PiDog peer exited while the PiCar had an active test worker.
 The PiCar detected lease loss, cancelled the worker and entered hold.
-The test checked that the worker process had exited. A physical camera
-mission requires a supported capture unit.
+The test checked that the worker process had exited. For a physical
+camera run, select the configured OV5647 unit as described in chapter 11.
 
 The two fresh images initially had identical Wi-Fi MAC addresses. The
 PiDog kept its assigned replacement after reboot and both boards then
