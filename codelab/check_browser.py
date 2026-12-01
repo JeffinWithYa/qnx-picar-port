@@ -1,9 +1,10 @@
-"""Verify PiCar lesson navigation, source links and the PWM exercise."""
+"""Verify PiCar lesson navigation, source links and interactive exercises."""
 
 from functools import partial
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from threading import Thread
+from zipfile import ZipFile
 
 from playwright.sync_api import expect, sync_playwright
 
@@ -17,6 +18,7 @@ WALKTHROUGHS = (
     ("Feedback and timing", "native/lab.cpp", "MsgReceivePulse("),
     ("Speaker and microphone", "native/usb_mic.c", "usbd_io("),
     ("Camera and QNX pulses", "native/snapshot.c", "camera_enable_viewfinder_event("),
+    ("Write a QNX camera driver", "native/ov5647_camera.cpp", "DCMD_I2C_SENDRECV"),
     ("Run llama.cpp on QNX", "native/perception.cpp", "column_sum += x"),
     ("Coordinate over ROS 2", "ros2/qnx_robot_mission/src/mission_peer.cpp", "durability_volatile()"),
 )
@@ -30,11 +32,11 @@ def desktop(browser, url):
         errors = []
         page.on("pageerror", lambda error: errors.append(str(error)))
         page.goto(url)
-        expect(page.locator("[data-lesson]")).to_have_count(15)
+        expect(page.locator("[data-lesson]")).to_have_count(16)
         expect(page.locator("h1")).to_have_text("Build and control PiCar-X with C++ on QNX")
         page.get_by_role("link", name="Start codelab").click()
         expect(page.get_by_role("heading", name="Flash QNX on the Raspberry Pi")).to_be_visible()
-        expect(page.locator("#progress-label")).to_have_text("1 of 15 complete")
+        expect(page.locator("#progress-label")).to_have_text("1 of 16 complete")
         page.get_by_role("button", name="Next lesson").click()
         expect(page.get_by_role("heading", name="Connect and deploy a first C++ executable")).to_be_visible()
         copy = page.get_by_role("button", name="Copy ssh config block")
@@ -42,7 +44,7 @@ def desktop(browser, url):
         expect(copy).to_have_text("Copied")
         assert page.evaluate("navigator.clipboard.readText()").startswith("Host picar-qnx")
         page.reload()
-        expect(page.locator("#progress-label")).to_have_text("2 of 15 complete")
+        expect(page.locator("#progress-label")).to_have_text("2 of 16 complete")
         page.get_by_role("link", name="Steering and camera servos").click()
         slider = page.get_by_role("slider", name="Target angle")
         expect(page.locator("#packet-value")).to_have_text("22 01 33")
@@ -58,6 +60,23 @@ def desktop(browser, url):
             expect(excerpt).to_be_visible()
             expect(excerpt.locator("xpath=../../div").get_by_role("link", name=source)).to_have_attribute(
                 "href", SOURCE + source)
+        page.get_by_role("link", name="Write a QNX camera driver", exact=True).click()
+        page.reload()
+        exercise = page.locator("#driver-lab")
+        for case in exercise.locator("details").all():
+            if case.get_attribute("open") is None:
+                case.locator("summary").click()
+            case.locator('input[data-feedback^="Try again."]').first.check()
+            expect(case.get_by_role("status")).to_contain_text("Try again.")
+            case.locator('input[data-feedback^="Correct."]').check()
+            expect(case.get_by_role("status")).to_contain_text("Correct.")
+        with page.expect_download() as download:
+            page.get_by_role("link", name="probe exercise files", exact=True).click()
+        with ZipFile(download.value.path()) as archive:
+            assert archive.testzip() is None
+            assert {"codelab/driver-probe/probe.cpp", "codelab/driver-probe/qnx_probe.cpp",
+                    "codelab/driver-probe/check_probe.cpp", "native/ov5647_sensor.h",
+                    "native/ov5647_sensor.c"} <= set(archive.namelist())
         assert not errors, errors
     finally:
         context.close()
@@ -73,6 +92,11 @@ def mobile(browser, url):
         page.get_by_role("link", name="Camera and QNX pulses").click()
         expect(page.get_by_role("heading", name="Follow camera data through QNX pulses")).to_be_visible()
         expect(toggle).to_have_attribute("aria-expanded", "false")
+        assert page.evaluate("document.documentElement.scrollWidth === window.innerWidth")
+        page.get_by_role("button", name="Next lesson").click()
+        expect(page.get_by_role("heading", name="Write a QNX camera driver")).to_be_visible()
+        page.locator("#driver-lab details").first.get_by_role("radio", name="EIO first, ENODEV second").check()
+        expect(page.locator("#driver-lab details").first.get_by_role("status")).to_contain_text("Correct.")
         assert page.evaluate("document.documentElement.scrollWidth === window.innerWidth")
         page.get_by_role("button", name="Next lesson").click()
         expect(page.get_by_role("heading", name="Trace a complete drive")).to_be_visible()

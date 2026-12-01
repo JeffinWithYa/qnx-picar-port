@@ -1,0 +1,37 @@
+<section id="driver-lab" class="driver-lab" aria-labelledby="driver-lab-title">
+  <h3 id="driver-lab-title">Diagnose a driver fault</h3>
+  <p>Choose an action for each example trace. You can try another answer to compare the consequences.</p>
+  <details open>
+    <summary>Probe an unexpected device</summary>
+    <p>On the first board, reading register <code>0x300a</code> returns <code>EIO</code>. On the second, both reads succeed and the chip ID is <code>0x5640</code>. No configuration writes have occurred.</p>
+    <fieldset>
+      <legend>What should the probe return for the two boards?</legend>
+      <label><input type="radio" name="driver-probe" data-feedback="Try again. Returning ENODEV for the first board discards the bus error. The driver needs a successful read of both ID bytes before it can compare the chip ID."> <span><code>ENODEV</code> for both</span></label>
+      <label><input type="radio" name="driver-probe" data-feedback="Correct. The first caller receives the original I²C error. The second receives ENODEV because 0x5640 differs from the OV5647 ID, 0x5647. Both probes stop before writing the mode table."> <span><code>EIO</code> first, <code>ENODEV</code> second</span></label>
+      <label><input type="radio" name="driver-probe" data-feedback="Try again. A reply at address 0x36 establishes that a device is present. The full two-byte ID must match before the driver may program OV5647 registers."> <span><code>EIO</code> first, success second</span></label>
+    </fieldset>
+    <p class="driver-feedback" role="status"></p>
+  </details>
+  <details>
+    <summary>Investigate black frames</summary>
+    <p>The probe reports <code>0x5647</code>. A lit target stays black across successive 1536×864 frames. The CSI channel is armed for RAW10. Its D-PHY still shows the Camera Module 3 lane-rate setting.</p>
+    <fieldset>
+      <legend>Which change tests the link-rate explanation?</legend>
+      <label><input type="radio" name="driver-receiver" data-feedback="Try again. A longer pulse receive timeout helps diagnose late events. Here the application already receives frame events, and the CSI receiver is configured for a different lane rate."> <span>Increase the client’s pulse timeout</span></label>
+      <label><input type="radio" name="driver-receiver" data-feedback="Try again. JPEG encoding runs after capture and NV12 conversion. Compare the scene in the native client’s PPM before spending time on the encoder."> <span>Change the JPEG encoder quality</span></label>
+      <label><input type="radio" name="driver-receiver" data-feedback="Correct. At the next start, the driver checks the port and RAW10 geometry, selects the 400–449 Mb/s range, then starts the sensor. Cover and uncover the lens to verify the pixels respond."> <span>Match the receiver to the OV5647 lane rate</span></label>
+    </fieldset>
+    <p class="driver-feedback" role="status"></p>
+  </details>
+  <details>
+    <summary>Close during startup</summary>
+    <p>The start worker is waiting for the CSI channel to arm. Its last link check returned <code>EAGAIN</code>. The client closes the camera while the worker still owns a reference to its context.</p>
+    <fieldset>
+      <legend>How should the driver tear down this session?</legend>
+      <label><input type="radio" name="driver-close" data-feedback="Correct. Clear the request under the state mutex, release it, notify the worker and join. Teardown can then stop hardware as needed, unmap the receiver and close the bus descriptor."> <span>Cancel and join the worker before releasing hardware</span></label>
+      <label><input type="radio" name="driver-close" data-feedback="Try again. Closing the bus descriptor leaves the worker able to inspect the receiver or issue its stream-on write. Stop the worker while its context and resources are still valid."> <span>Close the I²C descriptor to cancel the worker</span></label>
+      <label><input type="radio" name="driver-close" data-feedback="Try again. The worker must reacquire the state mutex to observe cancellation and exit. Holding that mutex through the join can deadlock the camera service."> <span>Hold the worker’s state mutex while joining</span></label>
+    </fieldset>
+    <p class="driver-feedback" role="status"></p>
+  </details>
+</section>

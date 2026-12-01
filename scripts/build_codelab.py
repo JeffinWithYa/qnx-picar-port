@@ -10,6 +10,7 @@ from shutil import copy2
 from string import Template
 from textwrap import indent
 from urllib.parse import quote, urlsplit
+from zipfile import ZIP_DEFLATED, ZipFile
 
 from markdown_it import MarkdownIt
 
@@ -29,6 +30,7 @@ TOPICS = {
     "9": ("Peripherals", "Feedback and timing"),
     "10": ("Multimedia", "Speaker and microphone"),
     "11": ("Multimedia", "Camera and QNX pulses"),
+    "11.1": ("Driver development", "Write a QNX camera driver"),
     "12": ("Capstone", "Trace a complete drive"),
     "13": ("Agent missions", "Run llama.cpp on QNX"),
     "14": ("Agent missions", "Coordinate over ROS 2"),
@@ -61,6 +63,10 @@ def rewrite_links(tokens):
         if href.scheme or href.netloc or not href.path:
             continue
         path = (SOURCE.parent / href.path).resolve().relative_to(ROOT)
+        if path == Path("codelab/driver-probe"):
+            token.attrSet("href", "driver-probe.zip")
+            token.attrSet("download", "driver-probe.zip")
+            continue
         if not (ROOT / path).is_file():
             raise ValueError(f"broken codelab link: {path}")
         fragment = f"#{href.fragment}" if href.fragment else ""
@@ -103,8 +109,9 @@ def load_lessons():
     tokens = MARKDOWN.parse(text)
     headings = [(token.map, tokens[index + 1].content)
                 for index, token in enumerate(tokens)
-                if token.type == "heading_open" and token.tag in ("h1", "h2", "h3")
-                and token.level == 0]
+                if token.type == "heading_open" and token.level == 0
+                and (token.tag in ("h1", "h2") or
+                     (token.tag == "h3" and re.match(r"\d+\.\d+ ", tokens[index + 1].content)))]
     chapters = []
     for index, ((_, start), full_title) in enumerate(headings):
         end = headings[index + 1][0][0] if index + 1 < len(headings) else len(lines)
@@ -131,7 +138,7 @@ def load_lessons():
             body = "\n\n".join(part for part in (lead, body) if part)
             aliases.append(parent)
             pending = None
-        module = "pwm.html" if key == "7" else ""
+        module = {"7": "pwm.html", "11.1": "driver.html"}.get(key, "")
         lessons.append(Lesson(slug(heading), lesson_title, label, group, body, aliases, module))
     if seen != TOPICS.keys() or pending:
         raise ValueError("the web lesson map does not match the Markdown headings")
@@ -162,7 +169,7 @@ def render_lesson(index, lesson, summary):
     body = render_markdown(lesson.body)
     if lesson.module:
         exercise = (ASSETS / lesson.module).read_text(encoding="utf-8")
-        body = exercise + body
+        body = exercise + body if lesson.module == "pwm.html" else body + exercise
     return (f'<section class="lesson" id="{escape(lesson.anchor)}" data-lesson '
             f'data-title="{title}" aria-label="{title}">{aliases}{lead}'
             f'<div class="lesson-body">{body}</div></section>')
@@ -181,6 +188,14 @@ def build(output):
     (output / "index.html").write_text(page, encoding="utf-8", newline="\n")
     for filename in ("site.css", "site.js"):
         copy2(ASSETS / filename, output / filename)
+    with ZipFile(output / "driver-probe.zip", "w", compression=ZIP_DEFLATED) as archive:
+        for source in (
+            "codelab/driver-probe/probe.cpp", "codelab/driver-probe/check_probe.cpp",
+            "codelab/driver-probe/qnx_probe.cpp",
+            "native/ov5647_sensor.h", "native/ov5647_sensor.c",
+            "LICENSE", "LICENSES/Apache-2.0.txt", "LICENSES/OV5647-NOTICE.txt",
+        ):
+            archive.write(ROOT / source, source)
     print(f"Built {len(lessons)} lessons in {output}")
 
 

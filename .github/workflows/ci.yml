@@ -30,6 +30,14 @@ jobs:
       - name: Check OV5647 mode setup and standby after an I2C failure
         if: runner.os == 'Linux'
         run: make test-ov5647
+      - name: Build the driver codelab and run its checker against the reference probe
+        if: runner.os == 'Linux'
+        run: |
+          mkdir -p build
+          c++ -std=c++17 -Inative codelab/driver-probe/{check_probe,probe}.cpp -o build/check-probe
+          cc -std=c11 -Inative -c native/ov5647_sensor.c -o build/probe-reference.o
+          c++ -std=c++17 -Inative codelab/driver-probe/check_probe.cpp build/probe-reference.o -o build/check-probe-reference
+          ./build/check-probe-reference
       - name: Exercise the C++ control loop and the simulated agent mission
         if: runner.os == 'Linux'
         shell: bash

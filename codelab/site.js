@@ -196,6 +196,12 @@ function updatePwm() {
 }
 slider.addEventListener("input", updatePwm);
 
+for (const choice of document.querySelectorAll("#driver-lab input[data-feedback]")) {
+  choice.addEventListener("change", () => {
+    choice.closest("details").querySelector("[role=status]").textContent = choice.dataset.feedback;
+  });
+}
+
 const requested = currentFragment();
 const initialIndex = lessonIndex(requested || (typeof saved.active === "string" ? saved.active : ""));
 document.body.classList.add("is-enhanced");

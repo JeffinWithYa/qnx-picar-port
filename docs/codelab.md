@@ -370,6 +370,120 @@ On the workstation, run `ssh -N -L 8080:127.0.0.1:8080 picar-qnx` and open `http
 
 **Checkpoint** Move a colored object into view. Confirm it appears in the physical photo and moves in the browser stream, then repeat chapter 9 while streaming. To restore the camera configuration, stop the clients, run `sudo python3 configure_ov5647.py --unit 4 --rollback --apply` in the deployed directory and reboot the idle robot.
 
+## 11.1 Write a QNX camera driver
+
+The PiCar camera answered on I²C long before it produced a usable picture. In this lab you will write the part that identifies the sensor, connect it to an actual QNX bus, and trace how the finished driver gets the first frame to a client. The first exercise runs on Linux or WSL with a C++17 compiler. The target exercise adds a QNX SDP 8 toolchain and a Pi 5 with an OV5647.
+
+### Decide which interface to implement
+
+Start with the interface your application's client already uses. On this image, `picar-snapshot` opens a camera unit through the QNX Camera API. The Sensor service owns that unit and loads a shared library for the sensor named in its configuration. The library runs inside the service process. A crash in the plugin can take the other camera units in that process offline. [QNX external camera and platform drivers](https://www.qnx.com/developers/docs/qnxeverywhere/com.qnx.doc.qpg/topic/driver_Camera_platform_serdes.html)
+
+| Component | What it owns in this port |
+| --- | --- |
+| QNX I²C resource manager | The bus controller and its pathname. A client opens `/dev/i2c4` and sends it a device-control request. |
+| OV5647 plugin | Chip identification, sensor registers, supported mode, start/stop and the receiver rate adjustment for this board. |
+| QNX Pi 5 platform driver | CSI capture, interrupts, DMA buffers and image processing. It delivers NV12 frames to Sensor Framework. |
+| Capture application | Opens `/dev/sensor/camera4` through the API, waits for a frame event, uses the buffer and returns it. |
+
+On a different peripheral, ask whether a QNX subsystem already defines the driver interface. If your device needs its own pathname and request protocol, a standalone resource manager is another design. Its process initializes connect and I/O handler tables, registers a path with `resmgr_attach()`, and dispatches client messages to those handlers. In the camera design, the existing bus manager and Sensor service already supply both application-facing interfaces. [QNX resource manager skeleton](https://qnx.com/developers/docs/8.0/com.qnx.doc.neutrino.resmgr/topic/skeleton_SIMPLE_ST_EG.html)
+
+### Write the probe on your workstation
+
+Use the repository root or unzip the [probe exercise files](../codelab/driver-probe/) and work from the extracted root. Open `codelab/driver-probe/probe.cpp`. Its argument pairs an opaque context with two functions. A test can supply a fake sensor at that boundary. On QNX the context carries the open bus descriptor. [Bus contract](../native/ov5647_sensor.h)
+
+```c native/ov5647_sensor.h
+struct ov5647_bus {
+    void *context;
+    int (*read_reg)(void *context, uint16_t reg, uint8_t *value);
+    int (*write_reg)(void *context, uint16_t reg, uint8_t value);
+};
+```
+
+```sh
+mkdir -p build
+c++ -std=c++17 -Inative codelab/driver-probe/check_probe.cpp \
+    codelab/driver-probe/probe.cpp -o build/check-probe
+./build/check-probe
+```
+
+The starter compiles. The matching-chip test fails because the stub returns `ENOSYS`. Replace that return with the following behavior, then repeat the compile and run.
+
+1. Call `bus->read_reg(bus->context, 0x300a, &high)`. On error, immediately return the callback's status. Otherwise read `0x300b` into `low` with the same error handling.
+2. Return zero for `high == 0x56` and `low == 0x47`. Return `ENODEV` for any other pair of successfully read bytes. Keep the argument validation in the starter.
+3. Give the probe no register writes. Several chips can acknowledge the same bus address. A mode write intended for another chip could change its operating state.
+
+**Checkpoint** The checker prints five `PASS` lines and exits zero. Inspect the timeout case. The first read succeeded, the second timed out, and the caller must receive `ETIMEDOUT`. Compare your implementation with the production function `ov5647_probe`. [Checker](../codelab/driver-probe/check_probe.cpp) · [Reference implementation](../native/ov5647_sensor.c)
+
+### Connect the same probe to QNX
+
+In `codelab/driver-probe/qnx_probe.cpp`, replace the `ENOSYS` assigned to `status` with a `devctl()` call using the starter's `port.fd`. The sensor has a 7-bit slave address of `0x36`, a 16-bit register address and 8-bit values. To read its high ID byte, send the two bytes `30 0a` to the slave, then receive one byte in the same transaction. This is the corresponding code in the production adapter.
+
+```cpp native/ov5647_camera.cpp
+message.header.send_len = 2;
+message.header.recv_len = 1;
+message.header.stop = 1;
+message.bytes[0] = static_cast<uint8_t>(reg >> 8);
+message.bytes[1] = static_cast<uint8_t>(reg);
+const int result = devctl(camera.fd, DCMD_I2C_SENDRECV, &message,
+                          sizeof(message.header) + sizeof(message.bytes), nullptr);
+if (result == EOK) *value = message.bytes[0];
+return result;
+```
+
+The resource manager receives an `i2c_sendrecv_t` followed by a buffer large enough for either direction. It executes the send and receive together, so another client's transaction cannot slip between register selection and readback. The returned byte occupies the start of that same buffer. Read it only after `EOK`. An `open()` failure supplies `errno`; this `devctl()` call returns the error number directly. [QNX combined I²C transaction](https://www.qnx.com/developers/docs/8.0/com.qnx.doc.neutrino.custom_bsp/topic/i2c/i2c_framework_DCMD_I2C_SENDRECV.html)
+
+With the QNX environment loaded on the workstation, build the target reader with **your** probe. On the tested PiCar, CAM/DISP1 uses `/dev/i2c4`. Use `/dev/i2c6` for CAM/DISP0. Run it with the camera idle. The elevated command gives this diagnostic access to the bus on the stock image.
+
+```sh
+q++ -Vgcc_ntoaarch64le -std=c++17 -D_QNX_SOURCE -Inative \
+    codelab/driver-probe/qnx_probe.cpp codelab/driver-probe/probe.cpp -o build/bench-probe
+scp build/bench-probe picar-qnx:
+ssh -t picar-qnx 'chmod u+x bench-probe && sudo ./bench-probe /dev/i2c4'
+```
+
+The completed reader produced this output on the PiCar.
+
+```text
+0x300a -> 0x56
+0x300b -> 0x47
+OV5647 detected on /dev/i2c4
+```
+
+**Checkpoint** A successful target probe identifies `0x5647` using the same function that passed the host tests. This establishes that the sensor responds on the control bus. Pixel delivery requires a separate check on the CSI link.
+
+### Turn register access into a loadable driver
+
+Back in the full repository, follow the C++ adapter into its exported function table. The Sensor service resolves the C-linkage symbol `external_camera_defs`. Its callbacks create a context for each unit, parse the configured bus path, initialize the device, advertise the supported frame format and manage its lifetime. The plugin's `init_camera` probes before mapping the receiver registers. [Callback definitions and exported symbol](../native/ov5647_camera.cpp)
+
+```cpp native/ov5647_camera.cpp
+api.configure_preview = configure_camera;
+api.start_preview = start_camera;
+api.stop_preview = stop_camera;
+```
+
+The order of those calls matters. Configuration programs a 1536×864 RAW10 sensor mode and leaves the transmitter idle. On this QNX Pi 5 platform, the service arms CSI **after** the start callback returns. Waiting inside that callback would prevent the very event the driver needs. The callback starts a worker. Its steady-clock deadline bounds the wait to two seconds, and its condition variable lets a close request wake it early.
+
+```cpp native/ov5647_camera.cpp
+if (!camera.requested) return;
+if (result == EOK) result = ov5647_start(&camera.bus);
+```
+
+Here, `result` comes from `camera.link.start()`. That board-specific method checks the active lanes, virtual channel, RAW10 type and frame geometry. It selects the 400–449 Mb/s receiver range for the sensor's roughly 408 Mb/s per lane. Once the receiver is ready, the worker enables the sensor stream. During shutdown, the driver clears the request, wakes and joins the worker, then releases hardware. Joining while holding the worker's mutex would deadlock teardown. [Receiver checks](../native/ov5647_link.cpp) · [Start and stop implementation](../native/ov5647_camera.cpp)
+
+### Check the driver at each boundary
+
+From the full checkout, run the production register tests on the host. With the QNX SDP and Sensor Framework headers installed as in chapter 11, build the AArch64 shared library and check the symbol the loader needs.
+
+```sh
+make test-ov5647
+make camera-plugin
+ntoaarch64-nm -D --defined-only build/libov5647_external_camera.so | grep external_camera_defs
+```
+
+Expect `OV5647 sensor register tests passed` and a defined data symbol named `external_camera_defs`. The first checks register sequences and failure cleanup. The second checks the plugin's exported name. For the board check, use the bundle, installer preview and rollback commands in [the camera bring-up chapter](#11-follow-camera-data-through-qnx-pulses).
+
+On the target, inspect `ls -l /dev/sensor/camera4` and `slog2info -b sensor_service` after loading the plugin. A missing node sends you back to the unit configuration, library loading and probe. If the node exists, take a photo, cover the lens and take a second photo. Verify that the scene changes, then stop and reopen the client. That final sequence exercises the receiver, buffer delivery and teardown across two sessions.
+
 ## 12. Trace a complete drive
 
 Verify the wheel direction on the raised car. After calibration, place the car on a level course with a line, clear space and a flat obstacle. Supervise a short run.
