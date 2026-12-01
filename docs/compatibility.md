@@ -83,9 +83,19 @@ on the CPU. With the marker fixture and simulated motors, the local agent
 approached the stand-off and panned. A missing marker and an unavailable
 ultrasonic echo held the vehicle. A stationary survey selected the pan skill.
 
-Both C++ ROS 2 Jazzy nodes built on QNX. Fast DDS exchanged typed status
-between them on one Pi 5. The two model-backed workers completed approach
-and survey with simulated hardware. A separate run stopped the PiDog peer
-and verified that the active PiCar worker was cancelled after lease loss.
-The physical camera mission requires a supported capture unit. Testing the
-handoff across two boards requires both targets on the same reachable network.
+Both C++ ROS 2 Jazzy nodes built on their respective QNX Pi 5 boards.
+With Ethernet disabled on the PiDog and disconnected on the PiCar, each
+board ran its own loopback llama.cpp server. The PiCar selected
+`APPROACH_AND_LOOK` from a marker fixture and published stand-off after
+its simulated range guard stopped the approach. The PiDog selected
+`LOOK`, simulated a head survey and acknowledged completion. The PiCar
+received that acknowledgment over Fast DDS UDPv4. In a second two-board
+run, the PiDog peer exited while the PiCar had an active test worker.
+The PiCar detected lease loss, cancelled the worker and entered hold.
+The test checked that the worker process had exited. A physical camera
+mission requires a supported capture unit.
+
+The two fresh images initially had identical Wi-Fi MAC addresses. The
+PiDog kept its assigned replacement after reboot and both boards then
+communicated over Wi-Fi. Chapter 1 of the [codelab](codelab.md) covers
+per-board provisioning and recovery. [QNX issue QNXE-2016](https://qnx.com/developers/docs/qnxeverywhere/rel_notes.html)

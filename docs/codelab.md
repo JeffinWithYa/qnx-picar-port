@@ -12,6 +12,32 @@ Use a PiCar-X with a Raspberry Pi 5 and Robot HAT, a microSD card, a Linux or Wi
 
 The Pi firmware reads the FAT boot partition and boots the QNX image. `procnto` provides the kernel and process manager. Drivers such as the I²C resource manager run in separate processes. Deploy executables to your home directory on the writable data partition. [QNX image installation](https://www.qnx.com/developers/docs/qnxeverywhere/com.qnx.doc.target_images/topic/qsti/install.html)
 
+**Two robots on Wi-Fi** Run `ifconfig bcm0` on each board's console and
+compare the `ether` lines. Some Pi 5 Quick Start images ship with the same
+Wi-Fi MAC address. An access point can then treat both robots as one station
+and disconnect the first when the second joins, even if their IP addresses
+differ. QNX tracks this as QNXE-2016. [QNX Everywhere release notes](https://qnx.com/developers/docs/qnxeverywhere/rel_notes.html)
+
+If the addresses match, use the console or SSH over Ethernet
+(`ifconfig cgem0` shows the wired address). On each affected board, save a
+backup and open its Wi-Fi firmware settings.
+
+```sh
+wifi_cfg='/etc/wifi/firmware/brcmfmac43455-sdio.raspberrypi,5-model-b.txt'
+grep '^macaddr=' "$wifi_cfg"
+test -f "$HOME/wifi-nvram.original" || cp "$wifi_cfg" "$HOME/wifi-nvram.original"
+sudo vim "$wifi_cfg"
+```
+
+Set the `macaddr=` line to a locally administered unicast address assigned
+to that robot. For example, a lab could reserve `02:00:00:00:10:01` for
+PiCar and `02:00:00:00:10:02` for PiDog. Check both are unused on your LAN.
+Save and reboot. On each console run `ifconfig bcm0` again and record the
+new `ether` and `inet` values. DHCP may assign a new IP. With both robots
+powered on, ping each numeric IP from your workstation. To recover, use the
+console or Ethernet to copy `$HOME/wifi-nvram.original` back to the firmware
+settings file with `sudo cp`, then reboot.
+
 **Checkpoint** Run `uname -a` and `ifconfig` on the QNX console and note the PiCar's address.
 
 ## 2. Connect and deploy a first C++ executable
@@ -22,7 +48,7 @@ Add this entry to `~/.ssh/config` or `%USERPROFILE%\.ssh\config`. Set `HostName`
 
 ```sshconfig
 Host picar-qnx
-    HostName qnxpi.local
+    HostName PICAR_IP
     User qnxuser
     MACs hmac-sha2-256
 ```
@@ -386,7 +412,7 @@ colcon build --merge-install --base-paths ros2 --cmake-args -DCMAKE_BUILD_TYPE=R
 . install/setup.sh
 ```
 
-The [Fast DDS profile](../ros2/fastdds-qnx.xml) selects UDPv4 for the participant. The QNX Fast DDS build reported shared memory transport unavailable during bring-up. Start the roles in separate SSH sessions with the same environment. You can run both peers on one QNX target first. These commands select simulated workers.
+The [Fast DDS profile](../ros2/fastdds-qnx.xml) selects UDPv4 for the participant. The QNX Fast DDS build reported shared memory transport unavailable during bring-up. Start the roles in separate SSH sessions with the same domain and profile. On each board, set `ROS_STATIC_PEERS` to the other board's current IP to give discovery a unicast destination. Use `route -n get PEER_IP` to see whether the selected interface is Wi-Fi (`bcm0`) or Ethernet (`cgem0`). You can also run both roles on one target. These commands select simulated workers.
 
 ```sh
 # PiDog terminal
@@ -395,11 +421,11 @@ ros2 run qnx_robot_mission mission_peer pidog survey01
 ros2 run qnx_robot_mission mission_peer picar survey01
 ```
 
-PiDog publishes readiness. PiCar starts its local mission and publishes stand-off after its worker completes. PiDog starts a head survey and acknowledges completion. Replace the simulated workers with these local agents. Keep the motors simulated until you verify both message flow and arming conditions.
+PiDog publishes readiness. PiCar starts its local mission and publishes stand-off after its worker completes. PiDog starts a head survey and acknowledges completion. For a model-backed handoff, start the chapter 13 loopback model server on each board. The following commands use live inference with simulated motion.
 
 ```sh
 # PiDog terminal, with the PiDog port bundle deployed
-ros2 run qnx_robot_mission mission_peer pidog survey02 python3 lab/pidog_survey.py --pidog-root "$HOME/pidog-qnx"
+ros2 run qnx_robot_mission mission_peer pidog survey02 python3 lab/pidog_survey.py --pidog-root "$HOME/pidog-qnx" --model-port 8081
 # PiCar terminal, with llama-server running
 ros2 run qnx_robot_mission mission_peer picar survey02 python3 lab/agent_mission.py --require-standoff
 ```
@@ -411,6 +437,6 @@ auto qos = rclcpp::QoS(rclcpp::KeepLast(1)).reliable().durability_volatile()
 
 The topic keeps the latest status with reliable, volatile delivery and sample expiration. Each node also checks role, mission ID, increasing sequence, and a peer lease measured on its steady clock. If that lease expires during work, it cancels the local worker and holds. Remote messages do not supply an actuator value or executable. PiDog's hardware worker takes `--hardware --arm --config PATH` and exercises its head group. PiCar uses the local gates from chapter 13. [ROS 2 QoS policies](https://github.com/ros2/ros2_documentation/blob/rolling/source/ROS-Framework/interfaces/topics/About-Quality-of-Service-Settings.rst)
 
-Add `--model-port 8081` to the PiDog worker to let its own local llama-server choose whether to survey. Start llama-server on that board using chapter 13. The two agents exchange typed status and evaluate their own local skills.
+Read the two terminal logs together. PiCar should report `intent=APPROACH_AND_LOOK source=llama-server` and `local stand-off`. PiDog should receive `peer stand-off`, report `intent=LOOK`, and publish `local surveyed`. Seeing `peer surveyed` on PiCar confirms the acknowledgment made the return trip.
 
 **Final exercise** Watch the exchange with `ros2 topic echo`. With a fresh ID, stop the PiDog peer while PiCar's local worker is active and check for `local hold`. The Quick Start lab demonstrates bounded commands and fault handling. A production safety case also requires hazard analysis, the appropriate certified platform, and independent safety mechanisms. [QNX OS for Safety](https://qnx.software/en/software/products-and-solutions/qnx-os-and-os-for-safety)
