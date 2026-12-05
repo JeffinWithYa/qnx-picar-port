@@ -252,6 +252,28 @@ void feedback(Car& car, const Settings& settings, double seconds, bool follow, d
               << " worst_sample_to_motor_us=" << work_us << "\n";
 }
 
+void print_battery(Car& car)
+{
+    const unsigned counts = car.adc(4);
+    const unsigned high = counts >> 8;
+    const unsigned low = counts & 0xffu;
+    const unsigned reg = 0x17 - 4;
+    const double pin = static_cast<double>(counts) * 3.3 / 4095.0;
+    const double volts = static_cast<double>(counts) * 9.9 / 4095.0;
+    const int lights = volts > 7.6 ? 2 : volts >= 7.15 ? 1 : 0;
+    std::cout << std::dec << "counts=" << counts << "\n"
+              << "high=0x" << std::hex << std::nouppercase << std::setfill('0') << std::setw(2) << high
+              << " low=0x" << std::setw(2) << low << "\n"
+              << std::dec << std::setfill(' ')
+              << "assembled=" << high << "*256+" << low << "=" << counts << "\n"
+              << "register=0x" << std::hex << reg << std::dec << "\n"
+              << "bytes=" << std::hex << std::setfill('0') << std::setw(2) << reg << " 00 00\n"
+              << std::dec << std::setfill(' ') << std::fixed << std::setprecision(2)
+              << "pin_v=" << pin << "\n"
+              << "battery_v=" << volts << "\n"
+              << "lights=" << lights << "\n";
+}
+
 int run(const Options& options)
 {
     if (options.arguments.empty()) {
@@ -317,9 +339,10 @@ int run(const Options& options)
         if (command == "doctor") {
             std::cout << "transport=" << (options.hardware ? "qnx" : "simulated") << "\n";
         }
-        if (command == "doctor" || command == "battery") {
-            const auto volts = car.battery();
-            std::cout << "battery_v=" << volts << "\n";
+        if (command == "battery") {
+            print_battery(car);
+        } else if (command == "doctor") {
+            std::cout << "battery_v=" << car.battery() << "\n";
         }
         if (command == "doctor" || command == "grayscale") {
             const auto readings = car.grayscale();

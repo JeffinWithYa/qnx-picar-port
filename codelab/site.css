@@ -118,7 +118,7 @@ main:focus { outline: none; }
 .command-sources + :is(.code-block, pre) { margin-top: .4rem; }
 .lesson-body .callout { max-width: none; padding: .85rem 1rem; border-left: .23rem solid #4a8763; border-radius: 0 .42rem .42rem 0; background: #eaf5ec; color: #233d31; }
 .lesson-body img { display: block; width: min(100%, 48rem); height: auto; margin: 1rem 0 1.2rem; border: 1px solid var(--line); border-radius: .55rem; background: #f4f8f5; }
-.photo-pair { display: grid; grid-template-columns: 1fr 1fr; gap: .8rem; max-width: 46rem; margin: .2rem 0 1.15rem; }
+.photo-pair { display: grid; grid-template-columns: repeat(auto-fit, minmax(13.5rem, 1fr)); gap: .8rem; max-width: 46rem; margin: .2rem 0 1.15rem; }
 .photo-pair figure { margin: 0; overflow: hidden; border: 1px solid var(--line); border-radius: .75rem; background: #f7faf8; box-shadow: 0 .35rem 1rem #1f352b12; }
 .photo-pair img { width: 100%; height: auto; aspect-ratio: 3 / 2; margin: 0; border: 0; border-radius: 0; object-fit: cover; object-position: center; background: #12241f; }
 .photo-pair figcaption { padding: .48rem .75rem .62rem; color: #3e564b; font-size: .84rem; line-height: 1.35; }

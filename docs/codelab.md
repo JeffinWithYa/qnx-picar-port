@@ -301,11 +301,26 @@ If the call is slow, ask **who is waiting for whom?** A car thread shown as `SEN
 > - Check the calculation using a simulated reading.
 > - Measure the live voltage on QNX and compare it with the Robot HAT V4’s battery lights.
 
-The **Robot HAT** is the expansion board that sits on the Raspberry Pi and connects it to the car’s hardware. It measures the battery through an input labeled **A4**. An **analog-to-digital converter (ADC)** turns the electrical voltage at that input into a whole number called a **count**. The board’s battery lights give a rough indication of charge based on voltage. [Robot HAT battery input](https://docs.sunfounder.com/projects/robot-hat-v4/en/stable/hardware_introduction.html#adc)
+The **Robot HAT** is the expansion board that sits on the Raspberry Pi and connects it to the car’s hardware. The blue cylinder on the underside is the battery pack. The HAT measures it through an input labeled **A4**. An **analog-to-digital converter (ADC)** turns the electrical voltage at that input into a whole number called a **count**. Two green lights on the HAT show a rough charge level.[^1]
+
+<div class="photo-pair">
+<figure>
+<img src="../production/media/picar-battery-underside.jpg" alt="Underside of the PiCar-X, with the blue battery pack between the wheels and the yellow rear motors.">
+<figcaption>Battery pack on the underside</figcaption>
+</figure>
+<figure>
+<img src="../production/media/picar-robot-hat.jpg" alt="Top view of the PiCar-X with the Robot HAT mounted on the chassis and the camera ribbon running to the gimbal.">
+<figcaption>Robot HAT on the chassis</figcaption>
+</figure>
+<figure>
+<img src="../production/media/picar-battery-lights.jpg" alt="Close-up of the Robot HAT with the battery indicator lights lit.">
+<figcaption>Battery indicator lights on the HAT</figcaption>
+</figure>
+</div>
 
 ### Check the number with a known input
 
-On PiCar, open the directory you deployed in chapter 3. Run the battery command in simulation first. In this mode the program uses a built-in test reading of 3200 counts.
+On PiCar, open the directory you deployed in chapter 3. Run the battery command in simulation first. In this mode the program uses a built-in test reading of 3200 counts and prints each step of the conversion.
 
 **Sources** [`picar-native` battery command](../native/lab.cpp) · [Simulated readings](../native/sim_io.cpp)
 
@@ -315,14 +330,22 @@ cd ~/picar-qnx
 ```
 
 ```text
+counts=3200
+high=0x0c
+low=0x80
+assembled=12*256+128=3200
+register=0x13
+bytes=13 00 00
+pin_v=2.58
 battery_v=7.74
+lights=2
 ```
 
-The converter uses 12 bits, or 12 binary digits, so its counts range from 0 to 4095. Divide 3200 by 4095 to find how far up that scale the reading is. Multiply by 3.3 volts, the top of the measuring scale, to get about 2.58 volts at A4. A circuit called a **voltage divider** feeds A4 one third of the battery voltage so the converter can measure it. Multiply by three to get back to the battery voltage. Keeping the full precision until the end gives `3200 / 4095 × 3.3 × 3 ≈ 7.74 V`. [SunFounder’s conversion formula](https://docs.sunfounder.com/projects/robot-hat-v4/en/stable/hardware_introduction.html)
+Read the lines in order. `counts` is the 12-bit measurement, on a scale from 0 to 4095. `high` and `low` are the two bytes the HAT returns, and `assembled` puts them back together. The high byte counts groups of 256. `register` is the channel code for A4, from `0x17 - 4`, and `bytes` is the three-byte write that selects that input. `pin_v` is the voltage at A4, `counts / 4095 × 3.3`. A **voltage divider** feeds A4 one third of the pack, so `battery_v` multiplies that pin voltage by three. `lights` is how many V4 battery lights that voltage calls for.[^2]
 
 ### Read the live battery
 
-With the battery connected and the car stationary, run the same command with `--hardware`. Record the value after `battery_v=` as your bench reading. It reflects the voltage at the time of measurement.
+With the battery connected and the car stationary, run the same command with `--hardware`. The lines are the same shape, filled in from the count the HAT returns this time. Compare `lights` with the two green indicators on your board while the motors are idle.[^3]
 
 **Sources** [`picar-native` battery command](../native/lab.cpp) · [Battery voltage conversion](../native/control.cpp)
 
@@ -330,23 +353,21 @@ With the battery connected and the car stationary, run the same command with `--
 ./picar-native --hardware battery
 ```
 
-Find the two battery indicator lights on the Robot HAT V4 used in this lab. SunFounder gives these voltage bands for the pair. Compare the bench reading with the lights you see while the motors are idle. [Robot HAT V4 battery indicators](https://docs.sunfounder.com/projects/robot-hat-v4/en/stable/hardware_introduction.html#battery-level-indicator)
-
 | Battery voltage | Battery lights on V4 |
 | --- | --- |
 | Above 7.6 V | Two |
 | 7.15 to 7.6 V | One |
 | Below 7.15 V | Zero |
 
-The simulated value of 7.74 V falls in the two-light band. For your live check, follow the PiCar-X setup guide’s recharge cue. If both battery lights are off while the board is powered, charge the pack before the next driving exercise. [PiCar-X power and battery guidance](https://docs.sunfounder.com/projects/picar-x-v20/en/latest/_shared/pi_start/power_supply_robot_hat.html#power-on)
+The simulated run prints `lights=2` because 7.74 V is above 7.6 V. If both battery lights are off while the board is powered, charge the pack before the next driving exercise.[^4]
 
 ### Follow the reading through QNX
 
 The program talks to the small controller chip on the HAT over **I²C** (Inter-Integrated Circuit), a two-wire connection that lets chips exchange data. On the default setup, PiCar opens `/dev/i2c1`, the device file for that connection. QNX’s **resource manager**, a separate service process, receives the program’s requests and carries out the transfers.
 
-1. **Choose the battery input.** The HAT normally answers at device address `0x14`. The `0x` prefix means hexadecimal, a way to write numbers in base 16. The code uses `0x17 - channel` because the HAT’s channel codes count down from `0x17` for A0. For A4 it gets `0x13`. The function `word()` sends that byte followed by two zeros, giving `13 00 00`. The device address chooses the HAT on the shared wires. The three bytes tell the HAT which input to read. [Robot HAT channel selections](https://docs.sunfounder.com/projects/robot-hat-v4/en/stable/onboard_mcu.html)
-2. **Ask for the two pieces of the count.** A byte holds eight bits, so a 12-bit measurement needs two bytes. The HAT returns the high byte first and the low byte second, in two separate reads. Think of the high byte as the number of groups of 256 and the low byte as the remainder. For example, the bytes `0C 80` are 12 and 128 in decimal. The result is `12 × 256 + 128 = 3200`.
-3. **Put them together.** In C++, `high << 8` moves the high byte into position, like multiplying it by 256. The `|` operator inserts the low byte in the eight positions just left empty. `Car::battery()` then converts the count to volts using the same formula you just checked.
+1. **Choose the battery input.** The HAT normally answers at device address `0x14`. The `0x` prefix means hexadecimal, a way to write numbers in base 16. The code uses `0x17 - channel` because the HAT’s channel codes count down from `0x17` for A0. That is the `register` line. `word()` sends that byte followed by two zeros, which is the `bytes` line. The device address chooses the HAT on the shared wires. The three bytes tell the HAT which input to read.[^5]
+2. **Ask for the two pieces of the count.** A byte holds eight bits, so a 12-bit measurement needs two bytes. The HAT returns the high byte first and the low byte second, in two separate reads. Those are the `high` and `low` lines.
+3. **Put them together.** In C++, `high << 8` moves the high byte into position, like multiplying it by 256. The `|` operator inserts the low byte in the eight positions just left empty. That is the `assembled` line. `Car::battery()` then applies the same scale the program printed as `pin_v` and `battery_v`.
 
 ```cpp native/control.cpp
 word(0x17 - channel, 0);
@@ -355,7 +376,7 @@ const unsigned low = io_.read_byte(address_);
 const unsigned counts = (high << 8) | low;
 ```
 
-The transport uses the QNX function `devctl()` to ask the resource manager to operate the device. The send request, `DCMD_I2C_SEND`, has two parts. The **header** gives the service its instructions. It contains the HAT’s address (`.slave` in the QNX structure), the number of bytes (`.len`), and a request to end this transfer with an I²C stop signal (`.stop = 1`). The **data** after the header holds `13 00 00`, the bytes the service writes to the HAT. Each subsequent `DCMD_I2C_RECV` request specifies the HAT address again and asks for one byte back. [QNX I²C send](https://www.qnx.com/developers/docs/8.0/com.qnx.doc.neutrino.custom_bsp/topic/i2c/i2c_framework_DCMD_I2C_SEND.html) · [QNX I²C receive](https://www.qnx.com/developers/docs/8.0/com.qnx.doc.neutrino.custom_bsp/topic/i2c/i2c_framework_DCMD_I2C_RECV.html)
+The transport uses the QNX function `devctl()` to ask the resource manager to operate the device. The send request, `DCMD_I2C_SEND`, has two parts. The **header** gives the service its instructions. It contains the HAT’s address (`.slave` in the QNX structure), the number of bytes (`.len`), and a request to end this transfer with an I²C stop signal (`.stop = 1`). The **data** after the header holds the `bytes` line, the bytes the service writes to the HAT. Each subsequent `DCMD_I2C_RECV` request specifies the HAT address again and asks for one byte back.[^6][^7]
 
 ```c native/transport.c
 message.header = (i2c_send_t){ .slave = {address, I2C_ADDRFMT_7BIT},
@@ -364,9 +385,17 @@ memcpy(message.data, bytes, size);
 return devctl(fd, DCMD_I2C_SEND, &message, sizeof(message.header) + size, NULL);
 ```
 
-Pause other programs that talk to the HAT for the live check. Imagine that the battery program selects A4, a second program selects reflectance input A0, and the battery program then asks for its two bytes. Every QNX request could succeed and the number could still describe the wrong input. The HAT remembers the most recent selection. The resource manager sees three separate requests and can serve another client between them. [Channel selection and reads](../native/control.cpp) · [QNX transport](../native/transport.c)
+Pause other programs that talk to the HAT for the live check. Imagine that the battery program selects A4, a second program selects reflectance input A0, and the battery program then asks for its two bytes. Every QNX request could succeed and the number could still describe the wrong input. The HAT remembers the most recent selection. The resource manager sees three separate requests and can serve another client between them.[^8][^9]
 
-**Checkpoint** Explain how the simulated bytes `0C 80` become 7.74 volts. Record your live reading and how many battery lights are on with the motors idle. Use the V4 table to interpret what you observed.
+[^1]: [Robot HAT battery input](https://docs.sunfounder.com/projects/robot-hat-v4/en/stable/hardware_introduction.html#adc)
+[^2]: [SunFounder’s conversion formula](https://docs.sunfounder.com/projects/robot-hat-v4/en/stable/hardware_introduction.html)
+[^3]: [Robot HAT V4 battery indicators](https://docs.sunfounder.com/projects/robot-hat-v4/en/stable/hardware_introduction.html#battery-level-indicator)
+[^4]: [PiCar-X power and battery guidance](https://docs.sunfounder.com/projects/picar-x-v20/en/latest/_shared/pi_start/power_supply_robot_hat.html#power-on)
+[^5]: [Robot HAT channel selections](https://docs.sunfounder.com/projects/robot-hat-v4/en/stable/onboard_mcu.html)
+[^6]: [QNX I²C send](https://www.qnx.com/developers/docs/8.0/com.qnx.doc.neutrino.custom_bsp/topic/i2c/i2c_framework_DCMD_I2C_SEND.html)
+[^7]: [QNX I²C receive](https://www.qnx.com/developers/docs/8.0/com.qnx.doc.neutrino.custom_bsp/topic/i2c/i2c_framework_DCMD_I2C_RECV.html)
+[^8]: [Channel selection and reads](../native/control.cpp)
+[^9]: [QNX transport](../native/transport.c)
 
 ## 5. Interpret three reflectance channels
 
@@ -390,7 +419,7 @@ Counts Car::grayscale()
 
 Hold a bright surface below the module and slide a dark strip under the left, center and right channels. Record the three readings each time. Support the car and measure the readings with the floor farther away to identify a cliff signal. Keep the motors idle during calibration.
 
-How many times does the program wait for the bus manager to reply? Each of A0, A1 and A2 needs one selection and two byte reads. The three numbers on one output line therefore took **nine separate requests**, one after the other. Keep the strip still while collecting a reference value. If it moves during the read, the left and right values can describe different positions. Later the drive loop measures its total time even when each individual bus request succeeds. [Reflectance sampling](../native/control.cpp) · [QNX bus requests](../native/qnx_io.cpp)
+How many times does the program wait for the bus manager to reply? Each of A0, A1 and A2 needs one selection and two byte reads. The three numbers on one output line therefore took **nine separate requests**, one after the other. Keep the strip still while collecting a reference value. If it moves during the read, the left and right values can describe different positions. Later the drive loop measures its total time even when each individual bus request succeeds.[^1][^2]
 
 Choose a line threshold between the dark and bright readings for each sensor, and a lower cliff threshold using your measurements. The native client reads the same key/value format as the SunFounder calibration file.
 
@@ -405,6 +434,8 @@ Replace the example numbers with your measurements. Pass `--config course.conf` 
 
 **Checkpoint** Identify which sensor is over the dark strip from the printed values. Show how raising the module changes your cliff readings.
 
+[^1]: [Reflectance sampling](../native/control.cpp)
+[^2]: [QNX bus requests](../native/qnx_io.cpp)
 ## 6. Time an ultrasonic echo with QNX GPIO
 
 > ### Learning outcomes
@@ -429,12 +460,18 @@ if (MsgSend(gpio_.get(), &message, sizeof(message),
 }
 ```
 
-Trace a **read** through `MsgSend()`. QNX copies the request to the GPIO manager. The manager samples the pin and replies. QNX copies the reply into the car’s `message` variable, where the client reads `value`. A **write** passes zero bytes of reply space and still waits for the manager’s success or error. That is why a successful write lets the client move on to its next instruction. [PiCar GPIO client](../native/qnx_io.cpp) · [QNX MsgSend](https://www.qnx.com/developers/docs/8.0/com.qnx.doc.neutrino.lib_ref/topic/m/msgsend.html) · [Pi GPIO message layout](https://github.com/qnx/Raspberry-Pi-Hardware-Component-Samples/blob/main/common/system/gpio/sys/rpi_gpio.h)
+Trace a **read** through `MsgSend()`. QNX copies the request to the GPIO manager. The manager samples the pin and replies. QNX copies the reply into the car’s `message` variable, where the client reads `value`. A **write** passes zero bytes of reply space and still waits for the manager’s success or error. That is why a successful write lets the client move on to its next instruction.[^1][^2][^3]
 
-Where does the stopwatch start? The client repeatedly asks for the pin level, an approach called **polling**. It timestamps the replies that first report high and low. A two-millisecond high interval corresponds to about 34 cm. The delays between each electrical edge and the corresponding reply can differ, so the distance can vary even with the card held still. In a QNX driver that owns a hardware interrupt, a thread can sleep in `InterruptWait()` until the hardware signals an event. This PiCar client samples through the existing GPIO manager. Hold the card at one mark, take three readings and compare their spread with the change when you move the card to the second mark. [QNX interrupt wait](https://www.qnx.com/developers/docs/8.0/com.qnx.doc.neutrino.lib_ref/topic/i/interruptwait.html)
+Where does the stopwatch start? The client repeatedly asks for the pin level, an approach called **polling**. It timestamps the replies that first report high and low. A two-millisecond high interval corresponds to about 34 cm. The delays between each electrical edge and the corresponding reply can differ, so the distance can vary even with the card held still. In a QNX driver that owns a hardware interrupt, a thread can sleep in `InterruptWait()` until the hardware signals an event. This PiCar client samples through the existing GPIO manager. Hold the card at one mark, take three readings and compare their spread with the change when you move the card to the second mark.[^4]
 
-**Exercise** Run `./picar-native --scenario no-echo sonar` and explain why unavailable range makes the motion loop hold. [Sonar command source](../native/lab.cpp) · [Missing-echo simulation](../native/sim_io.cpp)
+**Exercise** Run `./picar-native --scenario no-echo sonar` and explain why unavailable range makes the motion loop hold.[^5][^6]
 
+[^1]: [PiCar GPIO client](../native/qnx_io.cpp)
+[^2]: [QNX MsgSend](https://www.qnx.com/developers/docs/8.0/com.qnx.doc.neutrino.lib_ref/topic/m/msgsend.html)
+[^3]: [Pi GPIO message layout](https://github.com/qnx/Raspberry-Pi-Hardware-Component-Samples/blob/main/common/system/gpio/sys/rpi_gpio.h)
+[^4]: [QNX interrupt wait](https://www.qnx.com/developers/docs/8.0/com.qnx.doc.neutrino.lib_ref/topic/i/interruptwait.html)
+[^5]: [Sonar command source](../native/lab.cpp)
+[^6]: [Missing-echo simulation](../native/sim_io.cpp)
 ## 7. Trace steering, pan and tilt to servo PWM
 
 > ### Learning outcomes
@@ -460,10 +497,11 @@ const double pulse_us = 500 + (angle + 90) * 2000 / 180;
 return static_cast<unsigned>(pulse_us * period / 20'000);
 ```
 
-Pan is P0, tilt P1 and steering P2. **Pulse-width modulation (PWM)** sets an angle by varying how long the electrical signal stays high. After applying limits and calibration, the app sends the setting to the HAT’s microcontroller, the chip that controls its outputs. The chip repeats the servo signal every 20 milliseconds. You can finish the steering command and still see the pulses on an instrument connected to P2. In chapter 9 a QNX *pulse* means a software notification that wakes a thread. Only the HAT’s electrical pulse goes to the servo pin. [Servo timing and HAT register writes](../native/control.cpp)
+Pan is P0, tilt P1 and steering P2. **Pulse-width modulation (PWM)** sets an angle by varying how long the electrical signal stays high. After applying limits and calibration, the app sends the setting to the HAT’s microcontroller, the chip that controls its outputs. The chip repeats the servo signal every 20 milliseconds. You can finish the steering command and still see the pulses on an instrument connected to P2. In chapter 9 a QNX *pulse* means a software notification that wakes a thread. Only the HAT’s electrical pulse goes to the servo pin.[^1]
 
 **Exercise** Use the slider to predict the steering packet at 0° and +30°. Compare its register byte with `0x20 + 2`.
 
+[^1]: [Servo timing and HAT register writes](../native/control.cpp)
 ## 8. Drive the rear motors on the correct HAT
 
 > ### Learning outcomes
@@ -488,10 +526,12 @@ if (target[0] * previous_[0] < 0 || target[1] * previous_[1] < 0) {
 }
 ```
 
-The controller zeros duty before reversing an active motor. If a stop write fails, it still attempts the other motor outputs. An explicit stop reports I²C errors. The destructor also attempts cleanup during unwinding. A product designer would evaluate an independent hardware inhibit for loss of the process or bus. [Robot HAT V4 wiring](https://docs.sunfounder.com/projects/robot-hat-v4/en/stable/hardware_introduction.html) · [Robot HAT V5 wiring](https://docs.sunfounder.com/projects/robot-hat-v4/en/latest/robot_hat_v5/hardware_introduction.html)
+The controller zeros duty before reversing an active motor. If a stop write fails, it still attempts the other motor outputs. An explicit stop reports I²C errors. The destructor also attempts cleanup during unwinding. A product designer would evaluate an independent hardware inhibit for loss of the process or bus.[^1][^2]
 
 **Checkpoint** Both rear wheels reverse between commands and stop after each pulse.
 
+[^1]: [Robot HAT V4 wiring](https://docs.sunfounder.com/projects/robot-hat-v4/en/stable/hardware_introduction.html)
+[^2]: [Robot HAT V5 wiring](https://docs.sunfounder.com/projects/robot-hat-v4/en/latest/robot_hat_v5/hardware_introduction.html)
 ## 9. Turn sensor samples into a driving decision
 
 > ### Learning outcomes
@@ -520,7 +560,7 @@ if (*sample.range_cm <= stop_cm) {
 }
 ```
 
-On QNX, `Tick` creates a private **channel**, a place where its thread can receive notifications. `ConnectAttach()` gives the timer a route back to that channel. `timer_create()` selects a monotonic clock, which measures elapsed time independently of the date. `timer_settime()` sets both the first expiration and the repeating interval to 100 milliseconds. At expiration QNX sends a **pulse**, a small one-way notification. The waiting thread becomes ready to run. The scheduler decides when it actually gets a processor. The program checks the time again before driving the motors. [PiCar timer and drive loop](../native/lab.cpp) · [QNX timer creation](https://www.qnx.com/developers/docs/8.0/com.qnx.doc.neutrino.lib_ref/topic/t/timer_create.html)
+On QNX, `Tick` creates a private **channel**, a place where its thread can receive notifications. `ConnectAttach()` gives the timer a route back to that channel. `timer_create()` selects a monotonic clock, which measures elapsed time independently of the date. `timer_settime()` sets both the first expiration and the repeating interval to 100 milliseconds. At expiration QNX sends a **pulse**, a small one-way notification. The waiting thread becomes ready to run. The scheduler decides when it actually gets a processor. The program checks the time again before driving the motors.[^1][^2]
 
 ```cpp native/lab.cpp
 if (TimerTimeout(CLOCK_MONOTONIC, _NTO_TIMEOUT_RECEIVE, nullptr, &timeout, nullptr) == -1
@@ -531,7 +571,7 @@ if (TimerTimeout(CLOCK_MONOTONIC, _NTO_TIMEOUT_RECEIVE, nullptr, &timeout, nullp
 }
 ```
 
-`MsgReceivePulse()` takes the next pulse or puts the thread to sleep. The 200-millisecond receive timeout above gives the program a way out if no pulse arrives. The **100-millisecond control period** is a separate limit. A thread can receive a pulse successfully and still run too late to act on it. [QNX pulse receive](https://www.qnx.com/developers/docs/8.0/com.qnx.doc.neutrino.lib_ref/topic/m/msgreceivepulse.html)
+`MsgReceivePulse()` takes the next pulse or puts the thread to sleep. The 200-millisecond receive timeout above gives the program a way out if no pulse arrives. The **100-millisecond control period** is a separate limit. A thread can receive a pulse successfully and still run too late to act on it.[^3]
 
 **Observe a waiting thread.** Paste this block into the QNX shell from the deployed directory. It runs five seconds of simulated clear-road input. The real QNX kernel supplies the timer. The shell’s `$!` is the process ID of the program just started in the background.
 
@@ -546,10 +586,15 @@ pidin -p "$car_pid" timers
 wait "$car_pid"
 ```
 
-Look in the thread-state column for `RECEIVE` between ticks. A snapshot might catch the thread running instead. In the timer listing, look for the repeating interval. In the final summary, `worst_wakeup_us` is the largest observed delay between a scheduled tick and the loop resuming, including a wake-up that leads to a stop. `worst_sample_to_motor_us` measures from the start of sampling through the return of a motor command. If no motor update finished, that second counter stays zero. The two maxima can come from different ticks. Repeat the same simulation while streaming the camera in chapter 11. For a recording of which thread ran or waited at each instant, use System Profiler on an instrumented QNX image. [QNX pidin](https://www.qnx.com/developers/docs/8.0/com.qnx.doc.neutrino.utilities/topic/p/pidin.html) · [QNX System Profiler](https://qnx.com/developers/docs/8.0/com.qnx.doc.ide.userguide/topic/sysprof_editor.html)
+Look in the thread-state column for `RECEIVE` between ticks. A snapshot might catch the thread running instead. In the timer listing, look for the repeating interval. In the final summary, `worst_wakeup_us` is the largest observed delay between a scheduled tick and the loop resuming, including a wake-up that leads to a stop. `worst_sample_to_motor_us` measures from the start of sampling through the return of a motor command. If no motor update finished, that second counter stays zero. The two maxima can come from different ticks. Repeat the same simulation while streaming the camera in chapter 11. For a recording of which thread ran or waited at each instant, use System Profiler on an instrumented QNX image.[^4][^5]
 
 **Checkpoint** The obstacle fixture permits three updates and then stops. The cliff and no-echo fixtures hold before applying duty.
 
+[^1]: [PiCar timer and drive loop](../native/lab.cpp)
+[^2]: [QNX timer creation](https://www.qnx.com/developers/docs/8.0/com.qnx.doc.neutrino.lib_ref/topic/t/timer_create.html)
+[^3]: [QNX pulse receive](https://www.qnx.com/developers/docs/8.0/com.qnx.doc.neutrino.lib_ref/topic/m/msgreceivepulse.html)
+[^4]: [QNX pidin](https://www.qnx.com/developers/docs/8.0/com.qnx.doc.neutrino.utilities/topic/p/pidin.html)
+[^5]: [QNX System Profiler](https://qnx.com/developers/docs/8.0/com.qnx.doc.ide.userguide/topic/sysprof_editor.html)
 ## 10. Follow audio through QNX services
 
 > ### Learning outcomes
@@ -565,7 +610,7 @@ arecord -l
 sudo usb -avvv
 ```
 
-Digital audio stores the level of a sound wave as a sequence of numbers, or **samples**. This representation is called **pulse-code modulation (PCM)**. A PCM endpoint is an input or output that a program can open to read or play those samples. The USB listing shows whether the bus detected the microphone. The QNX sound service, `io-snd`, supplies supported audio endpoints. Check `arecord -l` for an input and `aplay -l` for an output. With both available, record a word using `arecord -d 1 pcm.wav` and listen for it using `mmrplay pcm.wav`. The stock V4 speaker uses Inter-IC Sound (I²S), a separate digital audio connection. [QNX Quick Start audio](https://qnx.com/developers/docs/qnxeverywhere/com.qnx.doc.target_images/topic/qsti/next-steps.html#audio)
+Digital audio stores the level of a sound wave as a sequence of numbers, or **samples**. This representation is called **pulse-code modulation (PCM)**. A PCM endpoint is an input or output that a program can open to read or play those samples. The USB listing shows whether the bus detected the microphone. The QNX sound service, `io-snd`, supplies supported audio endpoints. Check `arecord -l` for an input and `aplay -l` for an output. With both available, record a word using `arecord -d 1 pcm.wav` and listen for it using `mmrplay pcm.wav`. The stock V4 speaker uses Inter-IC Sound (I²S), a separate digital audio connection.[^1]
 
 The tested `08bb:2902` mic enumerated at the USB layer. Its PCM driver logged a `BLOCK_TRANSFER` error. Try the native helper for this device. On the workstation, build and deploy it to the directory created in chapter 3.
 
@@ -601,12 +646,16 @@ if (status == 0) {
 }
 ```
 
-Follow one group of packets. `usbd_io()` submits the request to QNX’s USB service, `io-usb-otg`. Success here means the service accepted the work. Later the USB library calls `completed()`. It calls `sem_post()` to increment a **semaphore**, a counter the recording thread can wait on. Even if the callback runs first, that count is available when the recorder reaches its wait. Once awake, the recorder checks the transfer status and each packet’s length before writing any samples. [USB helper and completion callback](../native/usb_mic.c) · [QNX USB endpoint I/O](https://www.qnx.com/developers/docs/qnxeverywhere/com.qnx.doc.qpg/topic/driver_USB_IO_endpoints.html)
+Follow one group of packets. `usbd_io()` submits the request to QNX’s USB service, `io-usb-otg`. Success here means the service accepted the work. Later the USB library calls `completed()`. It calls `sem_post()` to increment a **semaphore**, a counter the recording thread can wait on. Even if the callback runs first, that count is available when the recorder reaches its wait. Once awake, the recorder checks the transfer status and each packet’s length before writing any samples.[^2][^3]
 
-There are two time limits to point out in the code. The `1000` in `usbd_io()` gives the USB request one second. The helper separately gives the recording thread two seconds to hear from the callback. `sem_clockwait()` uses an absolute deadline on `CLOCK_MONOTONIC`, the elapsed-time clock. Correcting the Pi’s date while it records leaves the waiting budget intact. An interrupted wait retries against that same deadline. If the wait times out, the helper asks the USB stack to abort the pipe. [QNX sem_clockwait](https://www.qnx.com/developers/docs/8.0/com.qnx.doc.neutrino.lib_ref/topic/s/sem_clockwait.html)
+There are two time limits to point out in the code. The `1000` in `usbd_io()` gives the USB request one second. The helper separately gives the recording thread two seconds to hear from the callback. `sem_clockwait()` uses an absolute deadline on `CLOCK_MONOTONIC`, the elapsed-time clock. Correcting the Pi’s date while it records leaves the waiting budget intact. An interrupted wait retries against that same deadline. If the wait times out, the helper asks the USB stack to abort the pipe.[^4]
 
 **Checkpoint** A one-second recording contains 48,000 mono 16-bit samples. Explain which service handles USB discovery and which layer exposes a PCM device.
 
+[^1]: [QNX Quick Start audio](https://qnx.com/developers/docs/qnxeverywhere/com.qnx.doc.target_images/topic/qsti/next-steps.html#audio)
+[^2]: [USB helper and completion callback](../native/usb_mic.c)
+[^3]: [QNX USB endpoint I/O](https://www.qnx.com/developers/docs/qnxeverywhere/com.qnx.doc.qpg/topic/driver_USB_IO_endpoints.html)
+[^4]: [QNX sem_clockwait](https://www.qnx.com/developers/docs/8.0/com.qnx.doc.neutrino.lib_ref/topic/s/sem_clockwait.html)
 ## 11. Follow camera data through QNX pulses
 
 > ### Learning outcomes
@@ -650,16 +699,16 @@ sudo python3 configure_ov5647.py --unit 4 --apply
 sudo shutdown -S reboot
 ```
 
-The first command in the deployed directory previews the configuration diff. On this image, unit 4 is CAM/DISP1 on `/dev/i2c4`; unit 3 is CAM/DISP0 on `/dev/i2c6`. Use the number for your ribbon connector throughout setup. The installer backs up the configuration and registers the OV5647 shared library. At boot, the Sensor service loads it alongside the Pi 5 platform driver. [QNX external camera and platform drivers](https://www.qnx.com/developers/docs/qnxeverywhere/com.qnx.doc.qpg/topic/driver_Camera_platform_serdes.html)
+The first command in the deployed directory previews the configuration diff. On this image, unit 4 is CAM/DISP1 on `/dev/i2c4`; unit 3 is CAM/DISP0 on `/dev/i2c6`. Use the number for your ribbon connector throughout setup. The installer backs up the configuration and registers the OV5647 shared library. At boot, the Sensor service loads it alongside the Pi 5 platform driver.[^1]
 
-During initialization the plugin checks the two ID registers at `0x300a` and `0x300b`. It checks again before programming the capture mode. Each access goes through the QNX I²C resource manager. In the excerpt, `DCMD_I2C_SENDRECV` sends the high and low bytes of a register address and reads its value as one transaction. [Sensor initialization and register table](../native/ov5647_sensor.c)
+During initialization the plugin checks the two ID registers at `0x300a` and `0x300b`. It checks again before programming the capture mode. Each access goes through the QNX I²C resource manager. In the excerpt, `DCMD_I2C_SENDRECV` sends the high and low bytes of a register address and reads its value as one transaction.[^2]
 
 ```cpp native/ov5647_camera.cpp
 const int result = devctl(camera.fd, DCMD_I2C_SENDRECV, &message,
                           sizeof(message.header) + sizeof(message.bytes), nullptr);
 ```
 
-The QNX Pi 5 platform arms its receiver after the plugin's start callback returns. The C++ worker waits for that handoff, verifies the active port and RAW10 frame geometry, and configures the D-PHY for the OV5647 lane rate. Only then does it start the sensor. This ordering matters: on the bench, using the image's Module 3 receiver timing produced black buffers despite a successful chip-ID read. The QNX platform owns CSI interrupts, DMA and image processing and delivers 1536×864 NV12 frames on the tested port. [C++ receiver setup](../native/ov5647_link.cpp) · [Stream lifecycle](../native/ov5647_camera.cpp)
+The QNX Pi 5 platform arms its receiver after the plugin's start callback returns. The C++ worker waits for that handoff, verifies the active port and RAW10 frame geometry, and configures the D-PHY for the OV5647 lane rate. Only then does it start the sensor. This ordering matters: on the bench, using the image's Module 3 receiver timing produced black buffers despite a successful chip-ID read. The QNX platform owns CSI interrupts, DMA and image processing and delivers 1536×864 NV12 frames on the tested port.[^3][^4]
 
 Reconnect over SSH and run the native client in the deployed directory. Cover and uncover the lens between shots. Unit 1 is available separately for a generated test pattern.
 
@@ -683,7 +732,7 @@ SIGEV_PULSE_INIT(&event, connection, -1, _PULSE_CODE_MINAVAIL, 0);
 int result = camera_enable_viewfinder_event(camera, CAMERA_EVENTMODE_READONLY, &key, &event);
 ```
 
-Chapter 9 used a pulse to say “time for another control cycle.” Here it means “a preview frame is ready.” `SIGEV_PULSE_INIT()` describes the notification, and `camera_enable_viewfinder_event()` subscribes to it and returns an **event key**, a handle for that subscription. The small pulse carries a code. The pixels stay in a separate image buffer. After receiving the pulse, the application passes the key to `camera_get_viewfinder_buffers()` to borrow the available image. That same key works for successive frames. [Snapshot client](../native/snapshot.c) · [QNX Camera API buffer retrieval](https://qnx.com/developers/docs/7.1/com.qnx.doc.camera/topic/camera_get_viewfinder_buffers.html)
+Chapter 9 used a pulse to say “time for another control cycle.” Here it means “a preview frame is ready.” `SIGEV_PULSE_INIT()` describes the notification, and `camera_enable_viewfinder_event()` subscribes to it and returns an **event key**, a handle for that subscription. The small pulse carries a code. The pixels stay in a separate image buffer. After receiving the pulse, the application passes the key to `camera_get_viewfinder_buffers()` to borrow the available image. That same key works for successive frames.[^5][^6]
 
 ```c native/snapshot.c
 camera_buffer_t frame;
@@ -702,12 +751,22 @@ if (result == CAMERA_EOK) {
 }
 ```
 
-The client returns the first NV12 image buffers while exposure settles. For each following frame, it uses the row spacing (stride) to locate brightness and color samples and converts them to red, green and blue values for the image file. **Trace a failed save:** if `save_frame()` reports a disk error, which call still runs? `camera_return_buffer()` releases the borrowed image for reuse. Keeping buffers indefinitely would eventually leave the producer with nowhere to put the next image. Returning the image and receiving the pulse are separate steps. [Snapshot client](../native/snapshot.c) · [QNX Camera API event mode](https://qnx.com/developers/docs/7.1/com.qnx.doc.camera/topic/manual/camera_event_mode.html)
+The client returns the first NV12 image buffers while exposure settles. For each following frame, it uses the row spacing (stride) to locate brightness and color samples and converts them to red, green and blue values for the image file. **Trace a failed save:** if `save_frame()` reports a disk error, which call still runs? `camera_return_buffer()` releases the borrowed image for reuse. Keeping buffers indefinitely would eventually leave the producer with nowhere to put the next image. Returning the image and receiving the pulse are separate steps.[^7][^8]
 
-On the workstation, run `ssh -N -L 8080:127.0.0.1:8080 picar-qnx` and open `http://127.0.0.1:8080/`. The browser server keeps the native client running and encodes successive frames with TurboJPEG. Compare the current JPEG at `/snapshot.jpg` to the changing scene at `/stream.mjpg`. [Stream implementation](../qnx_picar/stream.py)
+On the workstation, run `ssh -N -L 8080:127.0.0.1:8080 picar-qnx` and open `http://127.0.0.1:8080/`. The browser server keeps the native client running and encodes successive frames with TurboJPEG. Compare the current JPEG at `/snapshot.jpg` to the changing scene at `/stream.mjpg`.[^9]
 
-**Checkpoint** Move a colored object into view. Confirm it appears in the physical photo and moves in the browser stream, then repeat chapter 9 while streaming. To restore the camera configuration, stop the clients, run `sudo python3 configure_ov5647.py --unit 4 --rollback --apply` in the deployed directory and reboot the idle robot. [`configure_ov5647.py` source](../scripts/configure_ov5647.py)
+**Checkpoint** Move a colored object into view. Confirm it appears in the physical photo and moves in the browser stream, then repeat chapter 9 while streaming. To restore the camera configuration, stop the clients, run `sudo python3 configure_ov5647.py --unit 4 --rollback --apply` in the deployed directory and reboot the idle robot.[^10]
 
+[^1]: [QNX external camera and platform drivers](https://www.qnx.com/developers/docs/qnxeverywhere/com.qnx.doc.qpg/topic/driver_Camera_platform_serdes.html)
+[^2]: [Sensor initialization and register table](../native/ov5647_sensor.c)
+[^3]: [C++ receiver setup](../native/ov5647_link.cpp)
+[^4]: [Stream lifecycle](../native/ov5647_camera.cpp)
+[^5]: [Snapshot client](../native/snapshot.c)
+[^6]: [QNX Camera API buffer retrieval](https://qnx.com/developers/docs/7.1/com.qnx.doc.camera/topic/camera_get_viewfinder_buffers.html)
+[^7]: [Snapshot client](../native/snapshot.c)
+[^8]: [QNX Camera API event mode](https://qnx.com/developers/docs/7.1/com.qnx.doc.camera/topic/manual/camera_event_mode.html)
+[^9]: [Stream implementation](../qnx_picar/stream.py)
+[^10]: [`configure_ov5647.py` source](../scripts/configure_ov5647.py)
 ## 11.1 Write a QNX camera driver
 
 > ### Learning outcomes
@@ -720,7 +779,7 @@ The PiCar camera answered on I²C long before it produced a usable picture. In t
 
 ### Decide which interface to implement
 
-Start with the interface your application's client already uses. On this image, `picar-snapshot` opens a camera unit through the QNX Camera API. The Sensor service owns that unit and loads a shared library for the sensor named in its configuration. The library runs inside the service process. A crash in the plugin can take the other camera units in that process offline. [QNX external camera and platform drivers](https://www.qnx.com/developers/docs/qnxeverywhere/com.qnx.doc.qpg/topic/driver_Camera_platform_serdes.html)
+Start with the interface your application's client already uses. On this image, `picar-snapshot` opens a camera unit through the QNX Camera API. The Sensor service owns that unit and loads a shared library for the sensor named in its configuration. The library runs inside the service process. A crash in the plugin can take the other camera units in that process offline.[^1]
 
 | Component | What it owns in this port |
 | --- | --- |
@@ -729,11 +788,11 @@ Start with the interface your application's client already uses. On this image, 
 | QNX Pi 5 platform driver | CSI capture, interrupts, DMA buffers and image processing. It delivers NV12 frames to Sensor Framework. |
 | Capture application | Opens `/dev/sensor/camera4` through the API, waits for a frame event, uses the buffer and returns it. |
 
-On a different peripheral, ask whether a QNX subsystem already defines the driver interface. If your device needs its own pathname and request protocol, a standalone resource manager is another design. Its process initializes connect and I/O handler tables, registers a path with `resmgr_attach()`, and dispatches client messages to those handlers. In the camera design, the existing bus manager and Sensor service already supply both application-facing interfaces. [QNX resource manager skeleton](https://qnx.com/developers/docs/8.0/com.qnx.doc.neutrino.resmgr/topic/skeleton_SIMPLE_ST_EG.html)
+On a different peripheral, ask whether a QNX subsystem already defines the driver interface. If your device needs its own pathname and request protocol, a standalone resource manager is another design. Its process initializes connect and I/O handler tables, registers a path with `resmgr_attach()`, and dispatches client messages to those handlers. In the camera design, the existing bus manager and Sensor service already supply both application-facing interfaces.[^2]
 
 ### Write the probe on your workstation
 
-Use the repository root or unzip the [probe exercise files](../codelab/driver-probe/) and work from the extracted root. Open [`codelab/driver-probe/probe.cpp`](../codelab/driver-probe/probe.cpp). Its argument pairs an opaque context with two functions. A test can supply a fake sensor at that boundary. On QNX the context carries the open bus descriptor. [Bus contract](../native/ov5647_sensor.h)
+Use the repository root or unzip the [probe exercise files](../codelab/driver-probe/) and work from the extracted root. Open [`codelab/driver-probe/probe.cpp`](../codelab/driver-probe/probe.cpp). Its argument pairs an opaque context with two functions. A test can supply a fake sensor at that boundary. On QNX the context carries the open bus descriptor.[^3]
 
 ```c native/ov5647_sensor.h
 struct ov5647_bus {
@@ -765,7 +824,7 @@ The starter compiles. The matching-chip test fails because the stub returns `ENO
 2. Return zero for `high == 0x56` and `low == 0x47`. Return `ENODEV` for any other pair of successfully read bytes. Keep the argument validation in the starter.
 3. Give the probe no register writes. Several chips can acknowledge the same bus address. A mode write intended for another chip could change its operating state.
 
-**Checkpoint** The checker prints five `PASS` lines and exits zero. Inspect the timeout case. The first read succeeded, the second timed out, and the caller must receive `ETIMEDOUT`. Compare your implementation with the production function `ov5647_probe`. [Checker](../codelab/driver-probe/check_probe.cpp) · [Reference implementation](../native/ov5647_sensor.c)
+**Checkpoint** The checker prints five `PASS` lines and exits zero. Inspect the timeout case. The first read succeeded, the second timed out, and the caller must receive `ETIMEDOUT`. Compare your implementation with the production function `ov5647_probe`.[^4][^5]
 
 ### Connect the same probe to QNX
 
@@ -783,7 +842,7 @@ if (result == EOK) *value = message.bytes[0];
 return result;
 ```
 
-The resource manager receives an `i2c_sendrecv_t` followed by a buffer large enough for either direction. It executes the send and receive together, so another client's transaction cannot slip between register selection and readback. The returned byte occupies the start of that same buffer. Read it only after `EOK`. An `open()` failure supplies `errno`; this `devctl()` call returns the error number directly. [QNX combined I²C transaction](https://www.qnx.com/developers/docs/8.0/com.qnx.doc.neutrino.custom_bsp/topic/i2c/i2c_framework_DCMD_I2C_SENDRECV.html)
+The resource manager receives an `i2c_sendrecv_t` followed by a buffer large enough for either direction. It executes the send and receive together, so another client's transaction cannot slip between register selection and readback. The returned byte occupies the start of that same buffer. Read it only after `EOK`. An `open()` failure supplies `errno`; this `devctl()` call returns the error number directly.[^6]
 
 With the QNX environment loaded on the workstation, build the target reader with **your** probe. On the tested PiCar, CAM/DISP1 uses `/dev/i2c4`. Use `/dev/i2c6` for CAM/DISP0. Run it with the camera idle. The elevated command gives this diagnostic access to the bus on the stock image.
 
@@ -817,7 +876,7 @@ OV5647 detected on /dev/i2c4
 
 ### Turn register access into a loadable driver
 
-Back in the full repository, follow the C++ adapter into its exported function table. The Sensor service resolves the C-linkage symbol `external_camera_defs`. Its callbacks create a context for each unit, parse the configured bus path, initialize the device, advertise the supported frame format and manage its lifetime. The plugin's `init_camera` probes before mapping the receiver registers. [Callback definitions and exported symbol](../native/ov5647_camera.cpp)
+Back in the full repository, follow the C++ adapter into its exported function table. The Sensor service resolves the C-linkage symbol `external_camera_defs`. Its callbacks create a context for each unit, parse the configured bus path, initialize the device, advertise the supported frame format and manage its lifetime. The plugin's `init_camera` probes before mapping the receiver registers.[^7]
 
 ```cpp native/ov5647_camera.cpp
 api.configure_preview = configure_camera;
@@ -832,7 +891,7 @@ if (!camera.requested) return;
 if (result == EOK) result = ov5647_start(&camera.bus);
 ```
 
-Here, `result` comes from `camera.link.start()`. That board-specific method checks the active lanes, virtual channel, RAW10 type and frame geometry. It selects the 400–449 Mb/s receiver range for the sensor's roughly 408 Mb/s per lane. Once the receiver is ready, the worker enables the sensor stream. [Receiver checks](../native/ov5647_link.cpp)
+Here, `result` comes from `camera.link.start()`. That board-specific method checks the active lanes, virtual channel, RAW10 type and frame geometry. It selects the 400–449 Mb/s receiver range for the sensor's roughly 408 Mb/s per lane. Once the receiver is ready, the worker enables the sensor stream.[^8]
 
 **What if you close the camera while the worker is waiting?** The worker and the stop callback run in the same process and share a flag called `requested`. A **mutex** is a lock that lets one thread at a time inspect or change that state. A **condition variable** lets the worker release the lock and sleep while another thread can change the flag. Look at the exact condition in the wait.
 
@@ -840,7 +899,7 @@ Here, `result` comes from `camera.link.start()`. That board-specific method chec
 camera.changed.wait_for(lock, 5ms, [&camera] { return !camera.requested; });
 ```
 
-The worker checks the flag with the lock held. On a five-millisecond timeout it can poll the receiver again. On close, `join_starter()` clears the flag under the same lock, releases it, and wakes the worker. The worker reacquires the lock, sees the stop request and exits. Then `join()` returns, so the driver can release the hardware. Holding the worker’s lock during `join()` would leave each thread waiting for the other. This same-process synchronization pattern works on Linux too. The reason PiCar needs it here is the order of the QNX camera callbacks. [Plugin startup and shutdown](../native/ov5647_camera.cpp) · [QNX condition-variable wait](https://www.qnx.com/developers/docs/8.0/com.qnx.doc.neutrino.lib_ref/topic/p/pthread_cond_wait.html)
+The worker checks the flag with the lock held. On a five-millisecond timeout it can poll the receiver again. On close, `join_starter()` clears the flag under the same lock, releases it, and wakes the worker. The worker reacquires the lock, sees the stop request and exits. Then `join()` returns, so the driver can release the hardware. Holding the worker’s lock during `join()` would leave each thread waiting for the other. This same-process synchronization pattern works on Linux too. The reason PiCar needs it here is the order of the QNX camera callbacks.[^9][^10]
 
 ### Check the driver at each boundary
 
@@ -874,6 +933,16 @@ Expect `OV5647 sensor register tests passed` and a defined data symbol named `ex
 
 On the target, inspect `ls -l /dev/sensor/camera4` and `slog2info -b sensor_service` after loading the plugin. A missing node sends you back to the unit configuration, library loading and probe. If the node exists, take a photo, cover the lens and take a second photo. Verify that the scene changes, then stop and reopen the client. That final sequence exercises the receiver, buffer delivery and teardown across two sessions.
 
+[^1]: [QNX external camera and platform drivers](https://www.qnx.com/developers/docs/qnxeverywhere/com.qnx.doc.qpg/topic/driver_Camera_platform_serdes.html)
+[^2]: [QNX resource manager skeleton](https://qnx.com/developers/docs/8.0/com.qnx.doc.neutrino.resmgr/topic/skeleton_SIMPLE_ST_EG.html)
+[^3]: [Bus contract](../native/ov5647_sensor.h)
+[^4]: [Checker](../codelab/driver-probe/check_probe.cpp)
+[^5]: [Reference implementation](../native/ov5647_sensor.c)
+[^6]: [QNX combined I²C transaction](https://www.qnx.com/developers/docs/8.0/com.qnx.doc.neutrino.custom_bsp/topic/i2c/i2c_framework_DCMD_I2C_SENDRECV.html)
+[^7]: [Callback definitions and exported symbol](../native/ov5647_camera.cpp)
+[^8]: [Receiver checks](../native/ov5647_link.cpp)
+[^9]: [Plugin startup and shutdown](../native/ov5647_camera.cpp)
+[^10]: [QNX condition-variable wait](https://www.qnx.com/developers/docs/8.0/com.qnx.doc.neutrino.lib_ref/topic/p/pthread_cond_wait.html)
 ## 12. Trace a complete drive
 
 > ### Learning outcomes
@@ -889,10 +958,12 @@ Verify the wheel direction on the raised car. After calibration, place the car o
 ./picar-native --hardware --arm --hat v4 --config course.conf follow 2
 ```
 
-Watch the steering correct toward the line, then repeat with the obstacle in view of the range sensor. Save the summary from each run. For `stop=obstacle`, find the range check that prevented another drive update. For `stop=control deadline`, trace the three checks around the scheduled wake-up, steering and motor write. A large `worst_wakeup_us` points to a late start. A large `worst_sample_to_motor_us` tells you that a completed read-and-write sequence took time, including time spent waiting on device services. Work that stopped before the motor write has no sample-to-motor measurement. Match the line of terminal output to the wheels in your video before drawing a conclusion. [Drive loop and timing summary](../native/lab.cpp) · [Stop reasons](../native/control.cpp)
+Watch the steering correct toward the line, then repeat with the obstacle in view of the range sensor. Save the summary from each run. For `stop=obstacle`, find the range check that prevented another drive update. For `stop=control deadline`, trace the three checks around the scheduled wake-up, steering and motor write. A large `worst_wakeup_us` points to a late start. A large `worst_sample_to_motor_us` tells you that a completed read-and-write sequence took time, including time spent waiting on device services. Work that stopped before the motor write has no sample-to-motor measurement. Match the line of terminal output to the wheels in your video before drawing a conclusion.[^1][^2]
 
 **Exercise** Lower one of the simulated sensor values beneath its cliff threshold or move a target within range on the bench. Compare the two stop paths.
 
+[^1]: [Drive loop and timing summary](../native/lab.cpp)
+[^2]: [Stop reasons](../native/control.cpp)
 ## 13. Give the PiCar a local LLM mission
 
 > ### Learning outcomes
@@ -900,9 +971,9 @@ Watch the steering correct toward the line, then repeat with the obstacle in vie
 > - Give PiCar a plain-language task through a language model running on the Pi.
 > - Use repeatable examples to show how the car checks visibility and distance before allowing motion.
 
-Use QNX's AArch64 `llama-server` package and CPU inference. The official 8.0.3 extra repository supplies the version below. The Quick Start 8.0.5 image lists that repository alongside its own. [QNX llama.cpp codelab](https://qnx.github.io/codelabs/running-llama-cpp-qnx/index.html) · [QNX packages](https://repo.oss.qnx.com/8.0.3/extra/aarch64/)
+Use QNX's AArch64 `llama-server` package and CPU inference. The official 8.0.3 extra repository supplies the version below. The Quick Start 8.0.5 image lists that repository alongside its own.[^1][^2]
 
-`llama.cpp` supplies the GGUF loader, text generation, grammar and local HTTP server in one runtime. QNX also packages ONNX Runtime for executing ONNX graphs, which fits a separate vision model. TensorRT Edge-LLM supports QNX deployments on compatible NVIDIA targets. This exercise uses the Pi 5's CPU with no GPU dependency. [QNX ONNX Runtime packages](https://repo.oss.qnx.com/8.0.5/extra/aarch64/) · [NVIDIA TensorRT Edge-LLM for QNX](https://nvidia.github.io/TensorRT-Edge-LLM/0.11.0/user_guide/getting_started/installation.html)
+`llama.cpp` supplies the GGUF loader, text generation, grammar and local HTTP server in one runtime. QNX also packages ONNX Runtime for executing ONNX graphs, which fits a separate vision model. TensorRT Edge-LLM supports QNX deployments on compatible NVIDIA targets. This exercise uses the Pi 5's CPU with no GPU dependency.[^3][^4]
 
 ```sh
 sudo apk --no-cache add llama.cpp=0.0.9006-r1 llama-server=0.0.9006-r1
@@ -934,7 +1005,7 @@ if (blue > 110 && blue >= red + 45 && blue >= green + 45) {
 }
 ```
 
-The C++ detector reports marker visibility, bearing, and image coverage. The model gets marker visibility and the instruction. A grammar restricts its response to a digit, which the client maps to `HOLD`, `LOOK`, or `APPROACH_AND_LOOK`. The client removes the approach choice when no marker is visible. `--require-standoff` also holds if the model picks a stationary scan for an approach task. [llama.cpp grammars](https://github.com/ggml-org/llama.cpp/blob/master/grammars/README.md)
+The C++ detector reports marker visibility, bearing, and image coverage. The model gets marker visibility and the instruction. A grammar restricts its response to a digit, which the client maps to `HOLD`, `LOOK`, or `APPROACH_AND_LOOK`. The client removes the approach choice when no marker is visible. `--require-standoff` also holds if the model picks a stationary scan for an approach task.[^5]
 
 ```python lab/agent_mission.py
 with urlopen(request, timeout=45) as response:
@@ -947,8 +1018,14 @@ return allowed[generated.strip()]
 
 The model runs outside the 100 ms control loop. After inference and before each short approach, the mission takes a fresh image. The C++ controller limits motion and applies its range, cliff and timing checks. At sonar stand-off, the car stops and pans.
 
-**Exercise** Run `python3 lab/agent_mission.py --replay-intent APPROACH_AND_LOOK --scenario no-echo`. Confirm that the C++ guard holds. For a physical run, verify that the blue marker is visible in a chapter 11 photo and stop the browser stream to release the camera. Add `--hardware --arm --hat v4 --config course.conf --camera-unit 4` for the tested CAM/DISP1 connector. Use a single blue marker attached to a flat obstacle and verify the sonar can see that same obstacle. [`lab/agent_mission.py` source](../lab/agent_mission.py)
+**Exercise** Run `python3 lab/agent_mission.py --replay-intent APPROACH_AND_LOOK --scenario no-echo`. Confirm that the C++ guard holds. For a physical run, verify that the blue marker is visible in a chapter 11 photo and stop the browser stream to release the camera. Add `--hardware --arm --hat v4 --config course.conf --camera-unit 4` for the tested CAM/DISP1 connector. Use a single blue marker attached to a flat obstacle and verify the sonar can see that same obstacle.[^6]
 
+[^1]: [QNX llama.cpp codelab](https://qnx.github.io/codelabs/running-llama-cpp-qnx/index.html)
+[^2]: [QNX packages](https://repo.oss.qnx.com/8.0.3/extra/aarch64/)
+[^3]: [QNX ONNX Runtime packages](https://repo.oss.qnx.com/8.0.5/extra/aarch64/)
+[^4]: [NVIDIA TensorRT Edge-LLM for QNX](https://nvidia.github.io/TensorRT-Edge-LLM/0.11.0/user_guide/getting_started/installation.html)
+[^5]: [llama.cpp grammars](https://github.com/ggml-org/llama.cpp/blob/master/grammars/README.md)
+[^6]: [`lab/agent_mission.py` source](../lab/agent_mission.py)
 ## 14. Coordinate PiCar and PiDog over ROS 2
 
 > ### Learning outcomes
@@ -956,7 +1033,7 @@ The model runs outside the 100 ms control loop. After inference and before each 
 > - Trace a shared mission over the network from PiCar’s arrival to PiDog’s acknowledgment.
 > - Stop one participant during the exercise and verify how the other responds.
 
-Use **ROS 2 Jazzy with Fast DDS** between devices. It gives the agents a typed topic, discovery, explicit QoS, and tools for inspecting live traffic. Fast DDS carries those topics on the DDSI-RTPS wire protocol. QNX messages and pulses handle local I/O and timing. QNX POSIX Publish Subscribe fits state shared between local processes. Direct DDS fits systems that need DDS interoperability with a smaller application stack. [QNX ROS 2 port](https://github.com/qnx-ports/build-files/blob/main/ports/ros2/ros2-jazzy/README.md) · [OMG DDSI-RTPS](https://www.omg.org/spec/DDSI-RTPS/) · [QNX POSIX Publish Subscribe](https://github.com/qnx/qnx-posix-publish-subscribe)
+Use **ROS 2 Jazzy with Fast DDS** between devices. It gives the agents a typed topic, discovery, explicit QoS, and tools for inspecting live traffic. Fast DDS carries those topics on the DDSI-RTPS wire protocol. QNX messages and pulses handle local I/O and timing. QNX POSIX Publish Subscribe fits state shared between local processes. Direct DDS fits systems that need DDS interoperability with a smaller application stack.[^1][^2][^3]
 
 Copy the PiCar lab bundle to PiDog as well as PiCar. Deploy the separate [PiDog port](https://github.com/JeffinWithYa/qnx-pidog-port) on the PiDog for its head worker. Install Jazzy on each QNX host. Build the package in each deployed lab bundle, set a common ROS domain, and use a new mission ID for each exercise.
 
@@ -998,8 +1075,14 @@ auto qos = rclcpp::QoS(rclcpp::KeepLast(1)).reliable().durability_volatile()
                .deadline(400ms).lifespan(lease);
 ```
 
-The topic keeps the latest status with reliable, volatile delivery and sample expiration. Each node also checks role, mission ID, increasing sequence, and a peer lease measured on its steady clock. If that lease expires during work, it cancels the local worker and holds. Remote messages do not supply an actuator value or executable. PiDog's hardware worker takes `--hardware --arm --config PATH` and exercises its head group. PiCar uses the local gates from chapter 13. [ROS 2 QoS policies](https://github.com/ros2/ros2_documentation/blob/rolling/source/ROS-Framework/interfaces/topics/About-Quality-of-Service-Settings.rst)
+The topic keeps the latest status with reliable, volatile delivery and sample expiration. Each node also checks role, mission ID, increasing sequence, and a peer lease measured on its steady clock. If that lease expires during work, it cancels the local worker and holds. Remote messages do not supply an actuator value or executable. PiDog's hardware worker takes `--hardware --arm --config PATH` and exercises its head group. PiCar uses the local gates from chapter 13.[^4]
 
 Read the two terminal logs together. PiCar should report `intent=APPROACH_AND_LOOK source=llama-server` and `local stand-off`. PiDog should receive `peer stand-off`, report `intent=LOOK`, and publish `local surveyed`. Seeing `peer surveyed` on PiCar confirms the acknowledgment made the return trip.
 
-**Final exercise** Watch the exchange with `ros2 topic echo`. With a fresh ID, stop the PiDog peer while PiCar's local worker is active and check for `local hold`. The Quick Start lab demonstrates bounded commands and fault handling. A production safety case also requires hazard analysis, the appropriate certified platform, and independent safety mechanisms. [QNX OS for Safety](https://qnx.software/en/software/products-and-solutions/qnx-os-and-os-for-safety)
+**Final exercise** Watch the exchange with `ros2 topic echo`. With a fresh ID, stop the PiDog peer while PiCar's local worker is active and check for `local hold`. The Quick Start lab demonstrates bounded commands and fault handling. A production safety case also requires hazard analysis, the appropriate certified platform, and independent safety mechanisms.[^5]
+
+[^1]: [QNX ROS 2 port](https://github.com/qnx-ports/build-files/blob/main/ports/ros2/ros2-jazzy/README.md)
+[^2]: [OMG DDSI-RTPS](https://www.omg.org/spec/DDSI-RTPS/)
+[^3]: [QNX POSIX Publish Subscribe](https://github.com/qnx/qnx-posix-publish-subscribe)
+[^4]: [ROS 2 QoS policies](https://github.com/ros2/ros2_documentation/blob/rolling/source/ROS-Framework/interfaces/topics/About-Quality-of-Service-Settings.rst)
+[^5]: [QNX OS for Safety](https://qnx.software/en/software/products-and-solutions/qnx-os-and-os-for-safety)
