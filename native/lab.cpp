@@ -204,13 +204,17 @@ void feedback(Car& car, const Settings& settings, double seconds, bool follow, d
     Tick tick;
     const auto limit = Clock::now() + std::chrono::duration<double>(seconds);
     Stop reason = Stop::none;
-    long long worst_wakeup_us = 0;
-    long long worst_work_us = 0;
+    auto worst_wakeup = Clock::duration::zero();
+    auto worst_work = Clock::duration::zero();
     unsigned updates = 0;
     while (!interrupted && Clock::now() + period < limit) {
         const auto scheduled = tick.wait();
         const auto start = Clock::now();
-        if (interrupted || start >= limit) {
+        if (interrupted) {
+            break;
+        }
+        worst_wakeup = std::max(worst_wakeup, start - scheduled);
+        if (start >= limit) {
             break;
         }
         if (start - scheduled >= period) {
@@ -231,11 +235,7 @@ void feedback(Car& car, const Settings& settings, double seconds, bool follow, d
         }
         car.drive(20, steering);
         const auto finished = Clock::now();
-        const auto usec = [](auto duration) {
-            return std::chrono::duration_cast<std::chrono::microseconds>(duration).count();
-        };
-        worst_wakeup_us = std::max(worst_wakeup_us, static_cast<long long>(usec(start - scheduled)));
-        worst_work_us = std::max(worst_work_us, static_cast<long long>(usec(finished - start)));
+        worst_work = std::max(worst_work, finished - start);
         ++updates;
         if (finished - scheduled >= period) {
             reason = Stop::deadline;
@@ -243,10 +243,13 @@ void feedback(Car& car, const Settings& settings, double seconds, bool follow, d
         }
     }
     car.stop();
+    const auto wakeup_us = std::chrono::duration_cast<std::chrono::microseconds>(worst_wakeup).count();
+    const auto work_us = std::chrono::duration_cast<std::chrono::microseconds>(worst_work).count();
     std::cout << "stop=" << (interrupted ? "interrupted" : reason == Stop::none ? "time budget"
                                                                                  : describe(reason))
-              << " updates=" << updates << " worst_wakeup_us=" << worst_wakeup_us
-              << " worst_sample_to_motor_us=" << worst_work_us << "\n";
+              << " updates=" << updates
+              << " worst_wakeup_us=" << wakeup_us
+              << " worst_sample_to_motor_us=" << work_us << "\n";
 }
 
 int run(const Options& options)

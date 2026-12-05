@@ -9,7 +9,8 @@ from zipfile import ZipFile
 from playwright.sync_api import expect, sync_playwright
 
 SITE = Path(__file__).resolve().parent.parent / "build/codelab"
-SOURCE = "https://github.com/JeffinWithYa/qnx-picar-port/blob/main/"
+REPOSITORY = "https://github.com/JeffinWithYa/qnx-picar-port"
+SOURCE = REPOSITORY + "/blob/main/"
 WALKTHROUGHS = (
     ("Battery ADC", "native/transport.c", "DCMD_I2C_SEND"),
     ("Grayscale and cliff", "native/control.cpp", "Car::grayscale()"),
@@ -34,6 +35,8 @@ def desktop(browser, url):
         page.goto(url)
         expect(page.locator("[data-lesson]")).to_have_count(16)
         expect(page.locator("h1")).to_have_text("Build and control PiCar-X with C++ on QNX")
+        expect(page.get_by_role("link", name="GitHub repository", exact=True)).to_have_attribute(
+            "href", REPOSITORY)
         page.get_by_role("link", name="Start codelab").click()
         expect(page.get_by_role("heading", name="Flash QNX on the Raspberry Pi")).to_be_visible()
         expect(page.locator("#progress-label")).to_have_text("1 of 16 complete")
@@ -43,8 +46,35 @@ def desktop(browser, url):
         copy.click()
         expect(copy).to_have_text("Copied")
         assert page.evaluate("navigator.clipboard.readText()").startswith("Host picar-qnx")
+        setup = page.locator("[data-lesson]:visible .platform-code").filter(has_text="qnxsdp-env.bat")
+        windows = setup.get_by_role("tab", name="Windows")
+        linux = setup.get_by_role("tab", name="Linux")
+        expect(windows).to_have_attribute("aria-selected", "true")
+        expect(setup.get_by_role("tabpanel", name="Windows")).to_contain_text("qnxsdp-env.bat")
+        expect(setup.locator('[data-platform-panel="Linux"]')).to_be_hidden()
+        windows.press("ArrowRight")
+        expect(linux).to_be_focused()
+        expect(linux).to_have_attribute("aria-selected", "true")
+        panel = setup.get_by_role("tabpanel", name="Linux")
+        expect(panel).to_contain_text("source ~/qnx800/qnxsdp-env.sh")
+        copy = setup.get_by_role("button", name="Copy Linux commands")
+        copy.click()
+        expect(copy).to_have_text("Copied")
+        clipboard = page.evaluate("navigator.clipboard.readText()").replace("\r\n", "\n")
+        assert clipboard == panel.locator("code").text_content()
+        expect(page.get_by_role("tab", name="Linux", selected=True)).to_have_count(2)
         page.reload()
         expect(page.locator("#progress-label")).to_have_text("2 of 16 complete")
+        expect(windows).to_have_attribute("aria-selected", "true")
+        for lesson, script in (
+            ("Build and deploy", "scripts/bundle.py"),
+            ("Camera and QNX pulses", "scripts/configure_ov5647.py"),
+            ("Run llama.cpp on QNX", "lab/agent_mission.py"),
+            ("Coordinate over ROS 2", "lab/pidog_survey.py"),
+        ):
+            page.get_by_role("link", name=lesson, exact=True).click()
+            sources = page.locator("[data-lesson]:visible .command-sources")
+            expect(sources.locator(f'a[href="{SOURCE + script}"]')).to_be_visible()
         page.get_by_role("link", name="Steering and camera servos").click()
         slider = page.get_by_role("slider", name="Target angle")
         expect(page.locator("#packet-value")).to_have_text("22 01 33")
@@ -92,6 +122,9 @@ def mobile(browser, url):
         page.get_by_role("link", name="Camera and QNX pulses").click()
         expect(page.get_by_role("heading", name="Follow camera data through QNX pulses")).to_be_visible()
         expect(toggle).to_have_attribute("aria-expanded", "false")
+        build = page.locator("[data-lesson]:visible .platform-code").first
+        build.get_by_role("tab", name="Linux").tap()
+        expect(build.get_by_role("tabpanel", name="Linux")).to_be_visible()
         assert page.evaluate("document.documentElement.scrollWidth === window.innerWidth")
         page.get_by_role("button", name="Next lesson").click()
         expect(page.get_by_role("heading", name="Write a QNX camera driver")).to_be_visible()

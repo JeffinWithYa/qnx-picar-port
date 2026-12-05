@@ -13,6 +13,7 @@ from urllib.parse import quote, urlsplit
 from zipfile import ZIP_DEFLATED, ZipFile
 
 from markdown_it import MarkdownIt
+from markdown_it.token import Token
 
 ROOT = Path(__file__).resolve().parent.parent
 SOURCE = ROOT / "docs/codelab.md"
@@ -36,6 +37,10 @@ TOPICS = {
     "14": ("Agent missions", "Coordinate over ROS 2"),
 }
 MARKDOWN = MarkdownIt("commonmark").enable("table")
+PLATFORM_SHELLS = {
+    "Windows": {"bat": "Command Prompt", "git-bash": "Git Bash", "wsl": "WSL · Bash"},
+    "Linux": {"sh": "Bash"},
+}
 
 
 @dataclass
@@ -93,11 +98,54 @@ def annotate_source_excerpts(tokens):
         token.attrSet("data-source-url", GITHUB + quote(path.as_posix()))
 
 
+def group_platform_commands(tokens):
+    result = []
+    index = 0
+    while index < len(tokens):
+        token = tokens[index]
+        if token.type != "fence" or " tab=" not in token.info:
+            result.append(token)
+            index += 1
+            continue
+
+        pair = tokens[index:index + len(PLATFORM_SHELLS)]
+        if len(pair) != len(PLATFORM_SHELLS):
+            raise ValueError("platform commands need adjacent Windows and Linux fences")
+        panels = []
+        for (platform, shells), fence in zip(PLATFORM_SHELLS.items(), pair):
+            language, _, tab = fence.info.partition(" tab=")
+            if (fence.type != "fence" or fence.level != token.level
+                    or tab != platform.lower() or language not in shells):
+                raise ValueError(f"expected a {platform} command fence after {token.info!r}")
+            fence.info = language
+            code = MARKDOWN.renderer.render([fence], MARKDOWN.options, {})
+            panels.append(
+                f'<div data-platform-panel="{platform}">'
+                f'<div class="platform-shell"><span class="platform-name">{platform} · </span>'
+                f'{shells[language]}</div>{code}</div>'
+            )
+        block = Token("html_block", "", 0)
+        block.content = '<div class="code-block platform-code">' + "".join(panels) + "</div>\n"
+        result.append(block)
+        index += len(pair)
+    return result
+
+
 def render_markdown(text):
-    tokens = MARKDOWN.parse(text)
+    tokens = group_platform_commands(MARKDOWN.parse(text))
+    if (len(tokens) >= 5 and tokens[0].type == "blockquote_open"
+            and tokens[1].type == "heading_open" and tokens[2].content == "Learning outcomes"
+            and tokens[4].type == "bullet_list_open"):
+        tokens[0].tag = "section"
+        tokens[0].attrSet("class", "learning-outcomes")
+        tokens[0].attrSet("aria-label", tokens[2].content)
+        closing = next(token for token in tokens if token.type == "blockquote_close" and token.level == 0)
+        closing.tag = "section"
     rewrite_links(tokens)
     annotate_source_excerpts(tokens)
     result = MARKDOWN.renderer.render(tokens, MARKDOWN.options, {})
+    result = re.sub(r"<p><strong>(Sources?)</strong> ",
+                    r'<p class="command-sources"><strong>\1</strong> ', result)
     return re.sub(r"<p><strong>(Checkpoint|Exercise|Final exercise)</strong>",
                   lambda match: '<p class="callout"><strong>' + match[1] + '</strong>',
                   result)
@@ -169,7 +217,7 @@ def render_lesson(index, lesson, summary):
     body = render_markdown(lesson.body)
     if lesson.module:
         exercise = (ASSETS / lesson.module).read_text(encoding="utf-8")
-        body = exercise + body if lesson.module == "pwm.html" else body + exercise
+        body += exercise
     return (f'<section class="lesson" id="{escape(lesson.anchor)}" data-lesson '
             f'data-title="{title}" aria-label="{title}">{aliases}{lead}'
             f'<div class="lesson-body">{body}</div></section>')

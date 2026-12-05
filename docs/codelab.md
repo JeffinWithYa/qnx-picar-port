@@ -1,10 +1,21 @@
 # Build and control PiCar-X with C++ on QNX
 
-Flash QNX, deploy a native AArch64 executable, and follow each PiCar-X peripheral from its QNX interface to something you can see or measure. Finish with a timed drive, an on-device LLM mission, and a ROS 2 handoff to PiDog.
+> ## Learning outcomes
+>
+> - Deploy a C++ program to PiCar-X.
+> - Explain how QNX connects the program to the robot’s sensors and motors.
+> - Verify that PiCar and PiDog complete a shared mission.
 
-Use a PiCar-X with a Raspberry Pi 5 and Robot HAT, its stock OV5647 ribbon camera, a microSD card, a Linux or Windows workstation, and a local network. Start on the bench with the rear wheels raised. Chapter 11 brings up the physical camera. The agent lesson supplies a repeatable marker frame for a first run. Bring a second QNX target with the PiDog port for the two-board exercise.
+Use a PiCar-X with a Raspberry Pi 5 and Robot HAT, its stock OV5647 ribbon camera, a microSD card, a Windows or Linux workstation, and a local network. Have Python 3, GNU Make and OpenSSH available on the workstation. Start on the bench with the rear wheels raised. Chapter 11 brings up the physical camera. The agent lesson supplies a repeatable marker frame for a first run. Bring a second QNX target with the PiDog port for the two-board exercise.
+
+The codelab’s programs, scripts, and build recipes are in the [PiCar-X QNX GitHub repository](https://github.com/JeffinWithYa/qnx-picar-port).
 
 ## 1. Flash QNX on the Raspberry Pi
+
+> ### Learning outcomes
+>
+> - Boot the Raspberry Pi 5 from a QNX microSD card.
+> - Confirm QNX is running and find the Pi’s network address.
 
 1. Activate a QNX Everywhere license. Install QNX SDP 8.0 and the Raspberry Pi 5 Quick Start Target Image (`com.qnx.qnx800.quickstart.rpi5`) in QNX Software Center.
 2. Unpack the image from the SDP images directory as directed by its README. In Raspberry Pi Imager select **Use custom**, load the image, and verify the card you are about to overwrite. Decline Imager customization.
@@ -42,9 +53,27 @@ settings file with `sudo cp`, then reboot.
 
 ## 2. Connect and deploy a first C++ executable
 
+> ### Learning outcomes
+>
+> - Build a C++ program on your workstation for the Raspberry Pi.
+> - Copy the program to the Pi, run it, and verify from its output that it ran on QNX.
+
 Use `qnxuser` on a fresh image. The initial console password is `qnxuser`. Change it with `passwd` and configure SSH key access. Set a separate SSH alias for each board so two kits advertising `qnxpi.local` are easy to distinguish. [QNX console and SSH](https://qnx.com/developers/docs/qnxeverywhere/com.qnx.doc.target_images/topic/qsti/interacting-with-the-system.html)
 
-Add this entry to `~/.ssh/config` or `%USERPROFILE%\.ssh\config`. Set `HostName` to your car's address.
+Open your SSH configuration file on the workstation.
+
+```bat tab=windows
+if not exist "%USERPROFILE%\.ssh" mkdir "%USERPROFILE%\.ssh"
+if not exist "%USERPROFILE%\.ssh\config" (type nul > "%USERPROFILE%\.ssh\config")
+notepad "%USERPROFILE%\.ssh\config"
+```
+
+```sh tab=linux
+mkdir -p ~/.ssh
+vi ~/.ssh/config
+```
+
+Add this entry and set `HostName` to your car's address.
 
 ```sshconfig
 Host picar-qnx
@@ -53,9 +82,25 @@ Host picar-qnx
     MACs hmac-sha2-256
 ```
 
-From the cloned repository, activate the SDP. On Windows run `call "%USERPROFILE%\qnx800\qnxsdp-env.bat"` in Command Prompt in place of `source`.
+Clone the [PiCar-X QNX repository](https://github.com/JeffinWithYa/qnx-picar-port) on your workstation if you haven’t already.
 
 ```sh
+git clone https://github.com/JeffinWithYa/qnx-picar-port.git
+cd qnx-picar-port
+```
+
+From the repository root, activate the SDP, build the executable and run it on the PiCar. Adjust the SDP path if you installed it elsewhere.
+
+**Source** [`lab/hello_qnx.cpp`](../lab/hello_qnx.cpp). QNX supplies the environment script with the installed SDP. [QNX environment setup](https://www.qnx.com/developers/docs/8.0/com.qnx.doc.neutrino.prog/topic/devel_OS_version.html)
+
+```bat tab=windows
+call "%USERPROFILE%\qnx800\qnxsdp-env.bat"
+q++ -Vgcc_ntoaarch64le -std=c++17 -D_QNX_SOURCE lab/hello_qnx.cpp -o hello-qnx
+scp hello-qnx picar-qnx:
+ssh picar-qnx "chmod u+x hello-qnx && ./hello-qnx"
+```
+
+```sh tab=linux
 source ~/qnx800/qnxsdp-env.sh
 q++ -Vgcc_ntoaarch64le -std=c++17 -D_QNX_SOURCE lab/hello_qnx.cpp -o hello-qnx
 scp hello-qnx picar-qnx:
@@ -77,17 +122,40 @@ The compiler selects QNX headers and an AArch64 target ABI. `uname()` executes o
 
 ## 3. Build and deploy the QNX transport
 
-```sh
+> ### Learning outcomes
+>
+> - Deploy the PiCar software and run its diagnostics with the car stationary.
+> - Identify the QNX services that connect the program to the Robot HAT and the Pi’s pins.
+
+**On the workstation** Use the SDP shell from chapter 2. Build the port, copy the bundle and connect to PiCar.
+
+**Sources** [`Makefile`](../Makefile) · [`scripts/bundle.py`](../scripts/bundle.py)
+
+```bat tab=windows
+make PYTHON=python all
+python scripts\bundle.py --controller build/picar-native --native build/libpicar-qnx.so --archive build/picar-qnx.tar
+scp build/picar-qnx.tar picar-qnx:
+ssh picar-qnx
+```
+
+```sh tab=linux
 make all
 python3 scripts/bundle.py --controller build/picar-native --native build/libpicar-qnx.so --archive build/picar-qnx.tar
 scp build/picar-qnx.tar picar-qnx:
 ssh picar-qnx
+```
+
+**On PiCar** In that SSH session, unpack the bundle and run the hardware check.
+
+**Source** [`picar-native` command-line program](../native/lab.cpp)
+
+```sh
 tar -xf picar-qnx.tar
 cd picar-qnx
 ./picar-native --hardware doctor
 ```
 
-On Windows use `make PYTHON=python all` and `python scripts\bundle.py`. The application opens QNX resource-manager paths as file descriptors. Check your user groups and inspect which processes own those device interfaces.
+The application opens QNX resource-manager paths as file descriptors. Check your user groups and inspect which processes own those device interfaces.
 
 ```sh
 id
@@ -106,9 +174,58 @@ The C++ client sets a send/reply timeout, then asks the C transport to pack a `d
 
 ## 4. Read the Robot HAT battery ADC
 
+> ### Learning outcomes
+>
+> - Explain how the car turns a raw sensor reading into battery voltage.
+> - Check the calculation using a simulated reading.
+> - Measure the live voltage on QNX and compare it with the Robot HAT V4’s battery lights.
+
+The **Robot HAT** is the expansion board that sits on the Raspberry Pi and connects it to the car’s hardware. It measures the battery through an input labeled **A4**. An **analog-to-digital converter (ADC)** turns the electrical voltage at that input into a whole number called a **count**. The board’s battery lights give a rough indication of charge based on voltage. [Robot HAT battery input](https://docs.sunfounder.com/projects/robot-hat-v4/en/stable/hardware_introduction.html#adc)
+
+### Check the number with a known input
+
+On PiCar, open the directory you deployed in chapter 3. Run the battery command in simulation first. In this mode the program uses a built-in test reading of 3200 counts.
+
+**Sources** [`picar-native` battery command](../native/lab.cpp) · [Simulated readings](../native/sim_io.cpp)
+
+```sh
+cd ~/picar-qnx
+./picar-native battery
+```
+
+```text
+battery_v=7.74
+```
+
+The converter uses 12 bits, or 12 binary digits, so its counts range from 0 to 4095. Divide 3200 by 4095 to find how far up that scale the reading is. Multiply by 3.3 volts, the top of the measuring scale, to get about 2.58 volts at A4. A circuit called a **voltage divider** feeds A4 one third of the battery voltage so the converter can measure it. Multiply by three to get back to the battery voltage. Keeping the full precision until the end gives `3200 / 4095 × 3.3 × 3 ≈ 7.74 V`. [SunFounder’s conversion formula](https://docs.sunfounder.com/projects/robot-hat-v4/en/stable/hardware_introduction.html)
+
+### Read the live battery
+
+With the battery connected and the car stationary, run the same command with `--hardware`. Record the value after `battery_v=` as your bench reading. It reflects the voltage at the time of measurement.
+
+**Sources** [`picar-native` battery command](../native/lab.cpp) · [Battery voltage conversion](../native/control.cpp)
+
 ```sh
 ./picar-native --hardware battery
 ```
+
+Find the two battery indicator lights on the Robot HAT V4 used in this lab. SunFounder gives these voltage bands for the pair. Compare the bench reading with the lights you see while the motors are idle. [Robot HAT V4 battery indicators](https://docs.sunfounder.com/projects/robot-hat-v4/en/stable/hardware_introduction.html#battery-level-indicator)
+
+| Battery voltage | Battery lights on V4 |
+| --- | --- |
+| Above 7.6 V | Two |
+| 7.15 to 7.6 V | One |
+| Below 7.15 V | Zero |
+
+The simulated value of 7.74 V falls in the two-light band. For your live check, follow the PiCar-X setup guide’s recharge cue. If both battery lights are off while the board is powered, charge the pack before the next driving exercise. [PiCar-X power and battery guidance](https://docs.sunfounder.com/projects/picar-x-v20/en/latest/_shared/pi_start/power_supply_robot_hat.html#power-on)
+
+### Follow the reading through QNX
+
+The program talks to the small controller chip on the HAT over **I²C** (Inter-Integrated Circuit), a two-wire connection that lets chips exchange data. On the default setup, PiCar opens `/dev/i2c1`, the device file for that connection. QNX’s **resource manager**, a separate service process, receives the program’s requests and carries out the transfers.
+
+1. **Choose the battery input.** The HAT normally answers at device address `0x14`. The `0x` prefix means hexadecimal, a way to write numbers in base 16. The code uses `0x17 - channel` because the HAT’s channel codes count down from `0x17` for A0. For A4 it gets `0x13`. The function `word()` sends that byte followed by two zeros, giving `13 00 00`. The device address chooses the HAT on the shared wires. The three bytes tell the HAT which input to read. [Robot HAT channel selections](https://docs.sunfounder.com/projects/robot-hat-v4/en/stable/onboard_mcu.html)
+2. **Ask for the two pieces of the count.** A byte holds eight bits, so a 12-bit measurement needs two bytes. The HAT returns the high byte first and the low byte second, in two separate reads. Think of the high byte as the number of groups of 256 and the low byte as the remainder. For example, the bytes `0C 80` are 12 and 128 in decimal. The result is `12 × 256 + 128 = 3200`.
+3. **Put them together.** In C++, `high << 8` moves the high byte into position, like multiplying it by 256. The `|` operator inserts the low byte in the eight positions just left empty. `Car::battery()` then converts the count to volts using the same formula you just checked.
 
 ```cpp native/control.cpp
 word(0x17 - channel, 0);
@@ -117,7 +234,7 @@ const unsigned low = io_.read_byte(address_);
 const unsigned counts = (high << 8) | low;
 ```
 
-The HAT MCU selects analog channel A4 with `13 00 00`. It returns a 12-bit sample in two independent byte reads. The conversion is `counts × 3.3 × 3 / 4095`. The slave address sits in the QNX request header and the ADC select byte starts the payload. Give one process ownership of the HAT to keep other clients from changing the selected channel mid-read. [Robot HAT registers](https://docs.sunfounder.com/projects/robot-hat-v4/en/stable/onboard_mcu.html)
+The transport uses the QNX function `devctl()` to ask the resource manager to operate the device. The send request, `DCMD_I2C_SEND`, has two parts. The **header** gives the service its instructions. It contains the HAT’s address (`.slave` in the QNX structure), the number of bytes (`.len`), and a request to end this transfer with an I²C stop signal (`.stop = 1`). The **data** after the header holds `13 00 00`, the bytes the service writes to the HAT. Each subsequent `DCMD_I2C_RECV` request specifies the HAT address again and asks for one byte back. [QNX I²C send](https://www.qnx.com/developers/docs/8.0/com.qnx.doc.neutrino.custom_bsp/topic/i2c/i2c_framework_DCMD_I2C_SEND.html) · [QNX I²C receive](https://www.qnx.com/developers/docs/8.0/com.qnx.doc.neutrino.custom_bsp/topic/i2c/i2c_framework_DCMD_I2C_RECV.html)
 
 ```c native/transport.c
 message.header = (i2c_send_t){ .slave = {address, I2C_ADDRFMT_7BIT},
@@ -126,9 +243,18 @@ memcpy(message.data, bytes, size);
 return devctl(fd, DCMD_I2C_SEND, &message, sizeof(message.header) + size, NULL);
 ```
 
-**Exercise** Run `./picar-native battery` in simulation. Convert the fixture count of 3200 and compare it with 7.74 V.
+Pause other programs that talk to the HAT for the live check. The HAT remembers the chosen input between transfers. If another program selects a reflectance sensor while the battery command is in the middle of its three requests, the bytes can come from different measurements.
+
+**Checkpoint** Explain how the simulated bytes `0C 80` become 7.74 volts. Record your live reading and how many battery lights are on with the motors idle. Use the V4 table to interpret what you observed.
 
 ## 5. Interpret three reflectance channels
+
+> ### Learning outcomes
+>
+> - Measure how the three downward-facing sensors respond to a bright surface, a dark line, and a drop-off.
+> - Use your readings to set thresholds the driving code can use to tell them apart.
+
+**Sources** [`picar-native` grayscale command](../native/lab.cpp) · [Reflectance readings](../native/control.cpp)
 
 ```sh
 ./picar-native --hardware grayscale
@@ -158,6 +284,13 @@ Replace the example numbers with your measurements. Pass `--config course.conf` 
 
 ## 6. Time an ultrasonic echo with QNX GPIO
 
+> ### Learning outcomes
+>
+> - Use the time between a sound pulse and its echo to measure the distance to a target.
+> - Check how the program handles a missing echo.
+
+**Sources** [`picar-native` sonar command](../native/lab.cpp) · [QNX echo measurement](../native/qnx_io.cpp)
+
 ```sh
 ./picar-native --hardware sonar
 ```
@@ -174,11 +307,18 @@ if (MsgSend(gpio_.get(), &message, sizeof(message),
 
 The opened `/dev/gpio/msg` descriptor is a connection to the GPIO resource manager. The thread blocks for the reply or times out. This implementation polls levels through bounded IPC. Its measured edge time includes scheduling and message overhead. A system with tighter ranging requirements could timestamp edges closer to the hardware. [QNX Raspberry Pi GPIO ABI](https://github.com/qnx/Raspberry-Pi-Hardware-Component-Samples/blob/main/common/system/gpio/sys/rpi_gpio.h)
 
-**Exercise** Run `./picar-native --scenario no-echo sonar` and explain why unavailable range makes the motion loop hold.
+**Exercise** Run `./picar-native --scenario no-echo sonar` and explain why unavailable range makes the motion loop hold. [Sonar command source](../native/lab.cpp) · [Missing-echo simulation](../native/sim_io.cpp)
 
 ## 7. Trace steering, pan and tilt to servo PWM
 
+> ### Learning outcomes
+>
+> - Move the steering and camera servos and explain how a requested angle becomes an electrical pulse.
+> - Use the slider to predict the bytes in a steering command.
+
 Keep the linkage and gimbal clear. Use your saved servo offsets if your kit requires them.
+
+**Sources** [`picar-native` servo and look commands](../native/lab.cpp) · [Servo control](../native/control.cpp)
 
 ```sh
 ./picar-native --hardware --arm servo steering 10
@@ -200,7 +340,14 @@ Pan is P0, tilt P1 and steering P2. The app applies axis limits and offsets and 
 
 ## 8. Drive the rear motors on the correct HAT
 
+> ### Learning outcomes
+>
+> - Identify your Robot HAT revision and check that the rear wheels turn in both directions on the bench.
+> - Explain how the code stops the motors before reversing them.
+
 Check the version printed on your board. V4 sends direction to BCM 23/24 and PWM to P13/P12. V5 drives P12/P13 and P14/P15. Raise both rear wheels off the bench before the pulse tests and substitute `v5` for V5 hardware.
+
+**Sources** [`picar-native` drive and stop commands](../native/lab.cpp) · [Motor control](../native/control.cpp)
 
 ```sh
 ./picar-native --hardware --arm --hat v4 drive 25 0.4
@@ -220,6 +367,13 @@ The controller zeros duty before reversing an active motor. If a stop write fail
 **Checkpoint** Both rear wheels reverse between commands and stop after each pulse.
 
 ## 9. Turn sensor samples into a driving decision
+
+> ### Learning outcomes
+>
+> - Explain how a recurring QNX timer notification sets the pace of the driving loop.
+> - Predict how the car handles a simulated obstacle, a drop-off, or a missing distance reading.
+
+**Sources** [`picar-native` follow command](../native/lab.cpp) · [Simulated scenarios](../native/sim_io.cpp)
 
 ```sh
 ./picar-native --scenario obstacle follow 0.75
@@ -256,6 +410,11 @@ Compare `worst_wakeup_us` and `worst_sample_to_motor_us` with and without a came
 
 ## 10. Follow audio through QNX services
 
+> ### Learning outcomes
+>
+> - Check whether QNX detects the USB microphone and exposes an audio interface.
+> - Record and play back a clip to verify you captured recognizable sound.
+
 ```sh
 sudo pidin ar | grep -E 'io-snd|mm-renderer'
 aplay -l
@@ -267,12 +426,24 @@ sudo usb -avvv
 
 The tested `08bb:2902` mic enumerated at the USB layer. Its PCM driver logged a `BLOCK_TRANSFER` error. Try the native helper for this device. On the workstation, build and deploy it to the directory created in chapter 3.
 
-```sh
+**Sources** [`Makefile`](../Makefile) · [`native/usb_mic.c`](../native/usb_mic.c)
+
+```bat tab=windows
+make PYTHON=python usb-mic
+scp build/picar-usb-mic picar-qnx:picar-qnx/
+```
+
+```sh tab=linux
 make usb-mic
 scp build/picar-usb-mic picar-qnx:picar-qnx/
 ```
 
+**On PiCar** Run the helper from the deployed directory.
+
+**Source** [`picar-usb-mic` implementation](../native/usb_mic.c)
+
 ```sh
+cd ~/picar-qnx
 chmod u+x picar-usb-mic
 sudo ./picar-usb-mic 1 usb-mic.wav
 ```
@@ -293,20 +464,40 @@ if (status == 0) {
 
 ## 11. Follow camera data through QNX pulses
 
+> ### Learning outcomes
+>
+> - Capture a still image and verify the live camera stream.
+> - Trace how a QNX pulse signals that a frame is ready and how the program turns it into an image.
+
 The camera ribbon carries two kinds of traffic. I²C sets registers on the OV5647, including its exposure and stream enable. Two high-speed CSI-2 lanes carry the pixels into the Pi 5's RP1 receiver. Reading the chip ID proves the control bus works. Seeing your scene in successive frames also exercises the lanes, DMA buffers, image processor and QNX client.
 
 Install the Sensor Framework Base and Camera API SDK packages in your workstation's QNX SDP. From the repository, build the plugin and native client, then deploy them together. Include any other helpers your deployed exercises use.
 
-```sh
+**Sources** [`Makefile`](../Makefile) · [`scripts/bundle.py`](../scripts/bundle.py) · [Camera plugin](../native/ov5647_camera.cpp) · [Snapshot client](../native/snapshot.c)
+
+```bat tab=windows
+make PYTHON=python all camera camera-plugin usb-mic
+python scripts\bundle.py --controller build/picar-native --native build/libpicar-qnx.so ^
+  --camera build/picar-snapshot --camera-plugin build/libov5647_external_camera.so ^
+  --usb-mic build/picar-usb-mic --archive build/picar-qnx.tar
+scp build/picar-qnx.tar picar-qnx:
+ssh picar-qnx
+```
+
+```sh tab=linux
 make all camera camera-plugin usb-mic
 python3 scripts/bundle.py --controller build/picar-native --native build/libpicar-qnx.so \
   --camera build/picar-snapshot --camera-plugin build/libov5647_external_camera.so \
   --usb-mic build/picar-usb-mic --archive build/picar-qnx.tar
 scp build/picar-qnx.tar picar-qnx:
+ssh picar-qnx
 ```
 
+**On PiCar** Preview the camera settings before applying them.
+
+**Source** [`configure_ov5647.py`](../scripts/configure_ov5647.py)
+
 ```sh
-ssh picar-qnx
 tar -xf picar-qnx.tar
 cd picar-qnx
 python3 configure_ov5647.py --unit 4
@@ -314,7 +505,7 @@ sudo python3 configure_ov5647.py --unit 4 --apply
 sudo shutdown -S reboot
 ```
 
-The first command in the deployed directory previews the configuration diff. On this image, unit 4 is CAM/DISP1 on `/dev/i2c4`; unit 3 is CAM/DISP0 on `/dev/i2c6`. Use the number for your ribbon connector throughout setup. The installer backs up the configuration and registers the OV5647 shared library. At boot, the Sensor service loads it alongside the Pi 5 platform driver. [Installer source](../scripts/configure_ov5647.py) · [QNX external camera and platform drivers](https://www.qnx.com/developers/docs/qnxeverywhere/com.qnx.doc.qpg/topic/driver_Camera_platform_serdes.html)
+The first command in the deployed directory previews the configuration diff. On this image, unit 4 is CAM/DISP1 on `/dev/i2c4`; unit 3 is CAM/DISP0 on `/dev/i2c6`. Use the number for your ribbon connector throughout setup. The installer backs up the configuration and registers the OV5647 shared library. At boot, the Sensor service loads it alongside the Pi 5 platform driver. [QNX external camera and platform drivers](https://www.qnx.com/developers/docs/qnxeverywhere/com.qnx.doc.qpg/topic/driver_Camera_platform_serdes.html)
 
 During initialization the plugin checks the two ID registers at `0x300a` and `0x300b`. It checks again before programming the capture mode. Each access goes through the QNX I²C resource manager. In the excerpt, `DCMD_I2C_SENDRECV` sends the high and low bytes of a register address and reads its value as one transaction. [Sensor initialization and register table](../native/ov5647_sensor.c)
 
@@ -326,6 +517,8 @@ const int result = devctl(camera.fd, DCMD_I2C_SENDRECV, &message,
 The QNX Pi 5 platform arms its receiver after the plugin's start callback returns. The C++ worker waits for that handoff, verifies the active port and RAW10 frame geometry, and configures the D-PHY for the OV5647 lane rate. Only then does it start the sensor. This ordering matters: on the bench, using the image's Module 3 receiver timing produced black buffers despite a successful chip-ID read. The QNX platform owns CSI interrupts, DMA and image processing and delivers 1536×864 NV12 frames on the tested port. [C++ receiver setup](../native/ov5647_link.cpp) · [Stream lifecycle](../native/ov5647_camera.cpp)
 
 Reconnect over SSH and run the native client in the deployed directory. Cover and uncover the lens between shots. Unit 1 is available separately for a generated test pattern.
+
+**Sources** [`picar-snapshot`](../native/snapshot.c) · [`qnx_picar` command-line entry point](../qnx_picar/__main__.py) · [Camera stream](../qnx_picar/stream.py)
 
 ```sh
 cd ~/picar-qnx
@@ -368,11 +561,16 @@ The client releases the first NV12 buffers while exposure settles. For each foll
 
 On the workstation, run `ssh -N -L 8080:127.0.0.1:8080 picar-qnx` and open `http://127.0.0.1:8080/`. The browser server keeps the native client running and encodes successive frames with TurboJPEG. Compare the current JPEG at `/snapshot.jpg` to the changing scene at `/stream.mjpg`. [Stream implementation](../qnx_picar/stream.py)
 
-**Checkpoint** Move a colored object into view. Confirm it appears in the physical photo and moves in the browser stream, then repeat chapter 9 while streaming. To restore the camera configuration, stop the clients, run `sudo python3 configure_ov5647.py --unit 4 --rollback --apply` in the deployed directory and reboot the idle robot.
+**Checkpoint** Move a colored object into view. Confirm it appears in the physical photo and moves in the browser stream, then repeat chapter 9 while streaming. To restore the camera configuration, stop the clients, run `sudo python3 configure_ov5647.py --unit 4 --rollback --apply` in the deployed directory and reboot the idle robot. [`configure_ov5647.py` source](../scripts/configure_ov5647.py)
 
 ## 11.1 Write a QNX camera driver
 
-The PiCar camera answered on I²C long before it produced a usable picture. In this lab you will write the part that identifies the sensor, connect it to an actual QNX bus, and trace how the finished driver gets the first frame to a client. The first exercise runs on Linux or WSL with a C++17 compiler. The target exercise adds a QNX SDP 8 toolchain and a Pi 5 with an OV5647.
+> ### Learning outcomes
+>
+> - Write and test code that reads the camera sensor’s identification number.
+> - Verify the sensor responds on the Pi and explain what a separate image capture checks.
+
+The PiCar camera answered on I²C long before it produced a usable picture. In this lab you will write the part that identifies the sensor, connect it to an actual QNX bus, and trace how the finished driver gets the first frame to a client. The first exercise uses a workstation C++17 compiler. The Windows tab for that exercise uses the Windows Subsystem for Linux (WSL). The target exercise adds a QNX SDP 8 toolchain and a Pi 5 with an OV5647.
 
 ### Decide which interface to implement
 
@@ -389,7 +587,7 @@ On a different peripheral, ask whether a QNX subsystem already defines the drive
 
 ### Write the probe on your workstation
 
-Use the repository root or unzip the [probe exercise files](../codelab/driver-probe/) and work from the extracted root. Open `codelab/driver-probe/probe.cpp`. Its argument pairs an opaque context with two functions. A test can supply a fake sensor at that boundary. On QNX the context carries the open bus descriptor. [Bus contract](../native/ov5647_sensor.h)
+Use the repository root or unzip the [probe exercise files](../codelab/driver-probe/) and work from the extracted root. Open [`codelab/driver-probe/probe.cpp`](../codelab/driver-probe/probe.cpp). Its argument pairs an opaque context with two functions. A test can supply a fake sensor at that boundary. On QNX the context carries the open bus descriptor. [Bus contract](../native/ov5647_sensor.h)
 
 ```c native/ov5647_sensor.h
 struct ov5647_bus {
@@ -399,7 +597,16 @@ struct ov5647_bus {
 };
 ```
 
-```sh
+**Sources** [`check_probe.cpp`](../codelab/driver-probe/check_probe.cpp) · [`probe.cpp`](../codelab/driver-probe/probe.cpp)
+
+```wsl tab=windows
+mkdir -p build
+c++ -std=c++17 -Inative codelab/driver-probe/check_probe.cpp \
+    codelab/driver-probe/probe.cpp -o build/check-probe
+./build/check-probe
+```
+
+```sh tab=linux
 mkdir -p build
 c++ -std=c++17 -Inative codelab/driver-probe/check_probe.cpp \
     codelab/driver-probe/probe.cpp -o build/check-probe
@@ -416,7 +623,7 @@ The starter compiles. The matching-chip test fails because the stub returns `ENO
 
 ### Connect the same probe to QNX
 
-In `codelab/driver-probe/qnx_probe.cpp`, replace the `ENOSYS` assigned to `status` with a `devctl()` call using the starter's `port.fd`. The sensor has a 7-bit slave address of `0x36`, a 16-bit register address and 8-bit values. To read its high ID byte, send the two bytes `30 0a` to the slave, then receive one byte in the same transaction. This is the corresponding code in the production adapter.
+In [`codelab/driver-probe/qnx_probe.cpp`](../codelab/driver-probe/qnx_probe.cpp), replace the `ENOSYS` assigned to `status` with a `devctl()` call using the starter's `port.fd`. The sensor has a 7-bit slave address of `0x36`, a 16-bit register address and 8-bit values. To read its high ID byte, send the two bytes `30 0a` to the slave, then receive one byte in the same transaction. This is the corresponding code in the production adapter.
 
 ```cpp native/ov5647_camera.cpp
 message.header.send_len = 2;
@@ -434,7 +641,18 @@ The resource manager receives an `i2c_sendrecv_t` followed by a buffer large eno
 
 With the QNX environment loaded on the workstation, build the target reader with **your** probe. On the tested PiCar, CAM/DISP1 uses `/dev/i2c4`. Use `/dev/i2c6` for CAM/DISP0. Run it with the camera idle. The elevated command gives this diagnostic access to the bus on the stock image.
 
-```sh
+**Sources** [`qnx_probe.cpp`](../codelab/driver-probe/qnx_probe.cpp) · [`probe.cpp`](../codelab/driver-probe/probe.cpp)
+
+```bat tab=windows
+if not exist build mkdir build
+q++ -Vgcc_ntoaarch64le -std=c++17 -D_QNX_SOURCE -Inative ^
+    codelab/driver-probe/qnx_probe.cpp codelab/driver-probe/probe.cpp -o build/bench-probe
+scp build/bench-probe picar-qnx:
+ssh -t picar-qnx "chmod u+x bench-probe && sudo ./bench-probe /dev/i2c4"
+```
+
+```sh tab=linux
+mkdir -p build
 q++ -Vgcc_ntoaarch64le -std=c++17 -D_QNX_SOURCE -Inative \
     codelab/driver-probe/qnx_probe.cpp codelab/driver-probe/probe.cpp -o build/bench-probe
 scp build/bench-probe picar-qnx:
@@ -472,10 +690,28 @@ Here, `result` comes from `camera.link.start()`. That board-specific method chec
 
 ### Check the driver at each boundary
 
-From the full checkout, run the production register tests on the host. With the QNX SDP and Sensor Framework headers installed as in chapter 11, build the AArch64 shared library and check the symbol the loader needs.
+From the full checkout, run the production register tests on the workstation.
 
-```sh
+**Sources** [`Makefile`](../Makefile) · [`tests/test_ov5647.c`](../tests/test_ov5647.c)
+
+```wsl tab=windows
 make test-ov5647
+```
+
+```sh tab=linux
+make test-ov5647
+```
+
+In your QNX SDP shell with the Sensor Framework headers installed as in chapter 11, build the AArch64 shared library and check the symbol the loader needs.
+
+**Sources** [`Makefile`](../Makefile) · [Camera plugin](../native/ov5647_camera.cpp)
+
+```bat tab=windows
+make PYTHON=python camera-plugin
+ntoaarch64-nm -D --defined-only build/libov5647_external_camera.so | findstr /c:"external_camera_defs"
+```
+
+```sh tab=linux
 make camera-plugin
 ntoaarch64-nm -D --defined-only build/libov5647_external_camera.so | grep external_camera_defs
 ```
@@ -486,7 +722,14 @@ On the target, inspect `ls -l /dev/sensor/camera4` and `slog2info -b sensor_serv
 
 ## 12. Trace a complete drive
 
+> ### Learning outcomes
+>
+> - Run a short, supervised line-following drive.
+> - Use the printed stop reason and timing measurements to explain how a sensor reading changed the car’s behavior.
+
 Verify the wheel direction on the raised car. After calibration, place the car on a level course with a line, clear space and a flat obstacle. Supervise a short run.
+
+**Sources** [`picar-native` follow command](../native/lab.cpp) · [Driving controller](../native/control.cpp)
 
 ```sh
 ./picar-native --hardware --arm --hat v4 --config course.conf follow 2
@@ -498,6 +741,11 @@ Watch the steering correct toward the line, then repeat with the obstacle in vie
 
 ## 13. Give the PiCar a local LLM mission
 
+> ### Learning outcomes
+>
+> - Give PiCar a plain-language task through a language model running on the Pi.
+> - Use repeatable examples to show how the car checks visibility and distance before allowing motion.
+
 Use QNX's AArch64 `llama-server` package and CPU inference. The official 8.0.3 extra repository supplies the version below. The Quick Start 8.0.5 image lists that repository alongside its own. [QNX llama.cpp codelab](https://qnx.github.io/codelabs/running-llama-cpp-qnx/index.html) · [QNX packages](https://repo.oss.qnx.com/8.0.3/extra/aarch64/)
 
 `llama.cpp` supplies the GGUF loader, text generation, grammar and local HTTP server in one runtime. QNX also packages ONNX Runtime for executing ONNX graphs, which fits a separate vision model. TensorRT Edge-LLM supports QNX deployments on compatible NVIDIA targets. This exercise uses the Pi 5's CPU with no GPU dependency. [QNX ONNX Runtime packages](https://repo.oss.qnx.com/8.0.5/extra/aarch64/) · [NVIDIA TensorRT Edge-LLM for QNX](https://nvidia.github.io/TensorRT-Edge-LLM/0.11.0/user_guide/getting_started/installation.html)
@@ -508,12 +756,16 @@ sudo apk --no-cache add llama.cpp=0.0.9006-r1 llama-server=0.0.9006-r1
 
 Download the [Qwen2.5 0.5B Instruct Q4_K_M GGUF](https://huggingface.co/Qwen/Qwen2.5-0.5B-Instruct-GGUF) on the workstation, copy it to the PiCar bundle, and start a loopback server in a separate PiCar session.
 
+**Source** [Upstream `llama-server` implementation](https://github.com/ggml-org/llama.cpp/tree/master/tools/server)
+
 ```sh
 export LD_LIBRARY_PATH="/usr/lib/llama.cpp${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
 llama-server -m qwen2.5-0.5b-instruct-q4_k_m.gguf -ngl 0 --device BLAS -c 1024 -t 2 --host 127.0.0.1 --port 8081
 ```
 
 Ask the robot to approach a blue marker it can see and look around when it stops. The first run supplies a generated camera frame and simulates motion.
+
+**Source** [`lab/agent_mission.py`](../lab/agent_mission.py)
 
 ```sh
 python3 lab/agent_mission.py --require-standoff --task 'Drive toward the blue marker and look around there.'
@@ -541,13 +793,20 @@ return allowed[generated.strip()]
 
 The model runs outside the 100 ms control loop. After inference and before each short approach, the mission takes a fresh image. The C++ controller limits motion and applies its range, cliff and timing checks. At sonar stand-off, the car stops and pans.
 
-**Exercise** Run `python3 lab/agent_mission.py --replay-intent APPROACH_AND_LOOK --scenario no-echo`. Confirm that the C++ guard holds. For a physical run, verify that the blue marker is visible in a chapter 11 photo and stop the browser stream to release the camera. Add `--hardware --arm --hat v4 --config course.conf --camera-unit 4` for the tested CAM/DISP1 connector. Use a single blue marker attached to a flat obstacle and verify the sonar can see that same obstacle.
+**Exercise** Run `python3 lab/agent_mission.py --replay-intent APPROACH_AND_LOOK --scenario no-echo`. Confirm that the C++ guard holds. For a physical run, verify that the blue marker is visible in a chapter 11 photo and stop the browser stream to release the camera. Add `--hardware --arm --hat v4 --config course.conf --camera-unit 4` for the tested CAM/DISP1 connector. Use a single blue marker attached to a flat obstacle and verify the sonar can see that same obstacle. [`lab/agent_mission.py` source](../lab/agent_mission.py)
 
 ## 14. Coordinate PiCar and PiDog over ROS 2
+
+> ### Learning outcomes
+>
+> - Trace a shared mission over the network from PiCar’s arrival to PiDog’s acknowledgment.
+> - Stop one participant during the exercise and verify how the other responds.
 
 Use **ROS 2 Jazzy with Fast DDS** between devices. It gives the agents a typed topic, discovery, explicit QoS, and tools for inspecting live traffic. Fast DDS carries those topics on the DDSI-RTPS wire protocol. QNX messages and pulses handle local I/O and timing. QNX POSIX Publish Subscribe fits state shared between local processes. Direct DDS fits systems that need DDS interoperability with a smaller application stack. [QNX ROS 2 port](https://github.com/qnx-ports/build-files/blob/main/ports/ros2/ros2-jazzy/README.md) · [OMG DDSI-RTPS](https://www.omg.org/spec/DDSI-RTPS/) · [QNX POSIX Publish Subscribe](https://github.com/qnx/qnx-posix-publish-subscribe)
 
 Copy the PiCar lab bundle to PiDog as well as PiCar. Deploy the separate [PiDog port](https://github.com/JeffinWithYa/qnx-pidog-port) on the PiDog for its head worker. Install Jazzy on each QNX host. Build the package in each deployed lab bundle, set a common ROS domain, and use a new mission ID for each exercise.
+
+**Sources** [ROS 2 package build file](../ros2/qnx_robot_mission/CMakeLists.txt) · [`fastdds-qnx.xml`](../ros2/fastdds-qnx.xml) · [Colcon `setup.sh` template](https://github.com/colcon/colcon-core/blob/master/colcon_core/shell/template/prefix_chain.sh.em)
 
 ```sh
 sudo apk --no-cache add ros2-jazzy=20260128-r1 python3-dev python3-numpy-dev
@@ -560,6 +819,8 @@ colcon build --merge-install --base-paths ros2 --cmake-args -DCMAKE_BUILD_TYPE=R
 
 The [Fast DDS profile](../ros2/fastdds-qnx.xml) selects UDPv4 for the participant. The QNX Fast DDS build reported shared memory transport unavailable during bring-up. Start the roles in separate SSH sessions with the same domain and profile. On each board, set `ROS_STATIC_PEERS` to the other board's current IP to give discovery a unicast destination. Use `route -n get PEER_IP` to see whether the selected interface is Wi-Fi (`bcm0`) or Ethernet (`cgem0`). You can also run both roles on one target. These commands select simulated workers.
 
+**Source** [`mission_peer.cpp`](../ros2/qnx_robot_mission/src/mission_peer.cpp)
+
 ```sh
 # PiDog terminal
 ros2 run qnx_robot_mission mission_peer pidog survey01
@@ -568,6 +829,8 @@ ros2 run qnx_robot_mission mission_peer picar survey01
 ```
 
 PiDog publishes readiness. PiCar starts its local mission and publishes stand-off after its worker completes. PiDog starts a head survey and acknowledges completion. For a model-backed handoff, start the chapter 13 loopback model server on each board. The following commands use live inference with simulated motion.
+
+**Sources** [`mission_peer.cpp`](../ros2/qnx_robot_mission/src/mission_peer.cpp) · [`lab/pidog_survey.py`](../lab/pidog_survey.py) · [`lab/agent_mission.py`](../lab/agent_mission.py)
 
 ```sh
 # PiDog terminal, with the PiDog port bundle deployed

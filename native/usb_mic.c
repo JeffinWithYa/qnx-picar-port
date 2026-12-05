@@ -46,11 +46,16 @@ static void removed(struct usbd_connection *connection, usbd_device_instance_t *
 static int wait_for(sem_t *event, int seconds)
 {
     struct timespec deadline;
-    if (clock_gettime(CLOCK_REALTIME, &deadline) < 0) {
+    if (clock_gettime(CLOCK_MONOTONIC, &deadline) < 0) {
         return errno;
     }
     deadline.tv_sec += seconds;
-    return sem_timedwait(event, &deadline) < 0 ? errno : 0;
+    while (sem_clockwait(event, CLOCK_MONOTONIC, &deadline) < 0) {
+        if (errno != EINTR) {
+            return errno;
+        }
+    }
+    return 0;
 }
 
 static void completed(struct usbd_urb *urb, struct usbd_pipe *pipe, void *event)
