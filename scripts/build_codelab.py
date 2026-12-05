@@ -19,6 +19,10 @@ ROOT = Path(__file__).resolve().parent.parent
 SOURCE = ROOT / "docs/codelab.md"
 ASSETS = ROOT / "codelab"
 GITHUB = "https://github.com/JeffinWithYa/qnx-picar-port/blob/main/"
+IMAGE_FILES = []
+FOOTNOTE_DEF = re.compile(r"^\[\^(\d+)\]:[ \t]+(.+?)[ \t]*$", re.M)
+FOOTNOTE_MARK = re.compile(r"\[\^(\d+)\]")
+HTML_IMAGE = re.compile(r'(<img\b[^>]*\bsrc=")([^"]+)(")', re.I)
 TOPICS = {
     "1": ("Setup", "Flash QNX"),
     "2": ("Setup", "Connect and deploy C++"),
@@ -58,16 +62,43 @@ def slug(heading):
     return re.sub(r"[^\w -]", "", heading.lower()).replace(" ", "-")
 
 
+def local_path(reference):
+    href = urlsplit(reference)
+    if href.scheme or href.netloc or not href.path:
+        return None
+    return (SOURCE.parent / href.path).resolve().relative_to(ROOT)
+
+
+def publish_image(reference):
+    path = local_path(reference)
+    if path is None:
+        return reference
+    source = ROOT / path
+    if not source.is_file():
+        raise ValueError(f"codelab image is missing: {path}")
+    if source not in IMAGE_FILES:
+        IMAGE_FILES.append(source)
+    return "images/" + path.name
+
+
 def rewrite_links(tokens):
     for token in tokens:
         if token.children:
             rewrite_links(token.children)
+        if token.type in ("html_block", "html_inline"):
+            token.content = HTML_IMAGE.sub(
+                lambda match: match.group(1) + publish_image(match.group(2)) + match.group(3),
+                token.content)
+            continue
+        if token.type == "image":
+            token.attrSet("src", publish_image(token.attrGet("src")))
+            continue
         if token.type != "link_open":
             continue
         href = urlsplit(token.attrGet("href"))
-        if href.scheme or href.netloc or not href.path:
+        path = local_path(token.attrGet("href"))
+        if path is None:
             continue
-        path = (SOURCE.parent / href.path).resolve().relative_to(ROOT)
         if path == Path("codelab/driver-probe"):
             token.attrSet("href", "driver-probe.zip")
             token.attrSet("download", "driver-probe.zip")
@@ -131,8 +162,44 @@ def group_platform_commands(tokens):
     return result
 
 
-def render_markdown(text):
-    tokens = group_platform_commands(MARKDOWN.parse(text))
+def split_footnotes(text):
+    notes = dict(FOOTNOTE_DEF.findall(text))
+    body = FOOTNOTE_DEF.sub("", text).strip()
+    return body, notes
+
+
+def render_footnote(text):
+    tokens = MARKDOWN.parse(text.strip())
+    rewrite_links(tokens)
+    html = MARKDOWN.renderer.render(tokens, MARKDOWN.options, {}).strip()
+    if html.startswith("<p>") and html.endswith("</p>"):
+        html = html[3:-4]
+    return html
+
+
+def additional_references(anchor, notes):
+    items = []
+    for number in sorted(notes, key=int):
+        items.append(
+            f'<li id="{escape(anchor)}-ref-{number}">'
+            f'{render_footnote(notes[number])} '
+            f'<a class="footnote-back" href="#{escape(anchor)}-fn-{number}">Back</a></li>'
+        )
+    return ('<section class="references" aria-label="Additional references">'
+            "<h3>Additional references</h3><ol>" + "".join(items) + "</ol></section>")
+
+
+def render_markdown(text, anchor=""):
+    body, notes = split_footnotes(text)
+    referenced = FOOTNOTE_MARK.findall(body)
+    if set(referenced) != set(notes):
+        raise ValueError(f"footnote mismatch in {anchor or 'markdown'}: "
+                         f"{sorted(set(referenced) ^ set(notes))}")
+    if notes and not anchor:
+        raise ValueError("footnotes need a lesson anchor")
+    if notes:
+        body = FOOTNOTE_MARK.sub(lambda mark: f"@@FN{mark.group(1)}@@", body)
+    tokens = group_platform_commands(MARKDOWN.parse(body))
     if (len(tokens) >= 5 and tokens[0].type == "blockquote_open"
             and tokens[1].type == "heading_open" and tokens[2].content == "Learning outcomes"
             and tokens[4].type == "bullet_list_open"):
@@ -146,9 +213,22 @@ def render_markdown(text):
     result = MARKDOWN.renderer.render(tokens, MARKDOWN.options, {})
     result = re.sub(r"<p><strong>(Sources?)</strong> ",
                     r'<p class="command-sources"><strong>\1</strong> ', result)
-    return re.sub(r"<p><strong>(Checkpoint|Exercise|Final exercise)</strong>",
-                  lambda match: '<p class="callout"><strong>' + match[1] + '</strong>',
-                  result)
+    result = re.sub(r"<p><strong>(Checkpoint|Exercise|Final exercise)</strong>",
+                    lambda match: '<p class="callout"><strong>' + match[1] + '</strong>',
+                    result)
+    if not notes:
+        return result
+
+    def footnote_link(match):
+        number = match.group(1)
+        return (f'<sup class="footnote" id="{escape(anchor)}-fn-{number}">'
+                f'<a href="#{escape(anchor)}-ref-{number}" '
+                f'aria-label="Additional reference {number}">{number}</a></sup>')
+
+    result = re.sub(r"@@FN(\d+)@@", footnote_link, result)
+    if "@@FN" in result:
+        raise ValueError(f"unresolved footnote in {anchor}")
+    return result + additional_references(anchor, notes)
 
 
 def load_lessons():
@@ -214,7 +294,7 @@ def render_lesson(index, lesson, summary):
     else:
         lead = (f'<header class="lesson-heading"><p class="eyebrow">{escape(lesson.group)}</p>'
                 f'<h2 tabindex="-1" data-focus>{title}</h2></header>')
-    body = render_markdown(lesson.body)
+    body = render_markdown(lesson.body, lesson.anchor)
     if lesson.module:
         exercise = (ASSETS / lesson.module).read_text(encoding="utf-8")
         body += exercise
@@ -224,6 +304,7 @@ def render_lesson(index, lesson, summary):
 
 
 def build(output):
+    IMAGE_FILES.clear()
     summary, lessons = load_lessons()
     template = Template((ASSETS / "index.html").read_text(encoding="utf-8"))
     page = template.substitute(
@@ -236,6 +317,10 @@ def build(output):
     (output / "index.html").write_text(page, encoding="utf-8", newline="\n")
     for filename in ("site.css", "site.js"):
         copy2(ASSETS / filename, output / filename)
+    if IMAGE_FILES:
+        (output / "images").mkdir(parents=True, exist_ok=True)
+        for source in IMAGE_FILES:
+            copy2(source, output / "images" / source.name)
     with ZipFile(output / "driver-probe.zip", "w", compression=ZIP_DEFLATED) as archive:
         for source in (
             "codelab/driver-probe/probe.cpp", "codelab/driver-probe/check_probe.cpp",

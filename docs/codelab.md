@@ -6,9 +6,35 @@
 > - Explain how QNX connects the program to the robot’s sensors and motors.
 > - Verify that PiCar and PiDog complete a shared mission.
 
-Use a PiCar-X with a Raspberry Pi 5 and Robot HAT, its stock OV5647 ribbon camera, a microSD card, a Windows or Linux workstation, and a local network. Have Python 3, GNU Make and OpenSSH available on the workstation. Start on the bench with the rear wheels raised. Chapter 11 brings up the physical camera. The agent lesson supplies a repeatable marker frame for a first run. Bring a second QNX target with the PiDog port for the two-board exercise.
+We ported the driving and sensor controls from SunFounder’s original PiCar-X kit libraries to QNX 8. On Raspberry Pi OS, the **PiCar-X** Python library provides car commands such as `set_dir_servo_angle(10)`. It uses SunFounder’s **Robot HAT** library to send that steering command to the servo through the add-on board. Our port keeps familiar Python calls and implements the hardware access through QNX device services.
 
-The codelab’s programs, scripts, and build recipes are in the [PiCar-X QNX GitHub repository](https://github.com/JeffinWithYa/qnx-picar-port).
+- [PiCar-X on QNX](https://github.com/JeffinWithYa/qnx-picar-port) **(full codelab source)**
+- [QNX Python port](../qnx_picar/car.py)
+- [Original SunFounder PiCar-X library](https://github.com/sunfounder/picar-x)
+- [Original SunFounder Robot HAT library](https://github.com/sunfounder/robot-hat)
+
+The lessons link to the source files they use for the sensors, motors, audio, camera, and robot coordination.
+
+### Prerequisites
+
+- An assembled PiCar-X: a Raspberry Pi 5, Robot HAT with its battery installed, the stock OV5647 ribbon camera connected, and the kit sensors, servos, and motors mounted and wired.
+
+<div class="photo-pair">
+<figure>
+<img src="../production/media/picar-x-front.jpg" alt="PiCar-X on the bench. The camera gimbal, ultrasonic sensors, and grayscale module are at the front, and the monitor shows the QNX 8.0 Quick Start welcome screen.">
+<figcaption>Front view, with the QNX welcome screen</figcaption>
+</figure>
+<figure>
+<img src="../production/media/picar-x-top.jpg" alt="Top view of the assembled PiCar-X. The Robot HAT is on the chassis, the camera ribbon runs to the gimbal, and the steering servo and wheels are mounted.">
+<figcaption>Robot HAT, camera ribbon, and steering servo</figcaption>
+</figure>
+</div>
+
+- Optionally, verify the car on Raspberry Pi OS with the original [SunFounder PiCar-X](https://github.com/sunfounder/picar-x) and [Robot HAT](https://github.com/sunfounder/robot-hat) libraries before you flash this QNX version onto the same board.
+- A microSD card you can overwrite and a Windows or Linux workstation.
+- Python 3.11 or later, GNU Make, Git, OpenSSH, and Raspberry Pi Imager on the workstation. Chapter 1 activates a QNX Everywhere license and installs SDP 8.0 with the Raspberry Pi 5 Quick Start image.
+- A clear bench. Keep the rear wheels of the PiCar-X raised until a lesson asks you to drive.
+- For later lessons: the kit camera in chapter 11, a USB microphone if you record audio, and a second QNX target running the [PiDog port](https://github.com/JeffinWithYa/qnx-pidog-port) for the two-board exercise. The agent lesson can start from a supplied marker frame.
 
 ## 1. Flash QNX on the Raspberry Pi
 
@@ -16,22 +42,57 @@ The codelab’s programs, scripts, and build recipes are in the [PiCar-X QNX Git
 >
 > - Boot the Raspberry Pi 5 from a QNX microSD card.
 > - Confirm QNX is running and find the Pi’s network address.
+> - Locate the boot image in the memory map that startup gives QNX.
 
-1. Activate a QNX Everywhere license. Install QNX SDP 8.0 and the Raspberry Pi 5 Quick Start Target Image (`com.qnx.qnx800.quickstart.rpi5`) in QNX Software Center.
+These QNX Everywhere videos follow the same setup: [get a license](https://youtu.be/iX4iWnKJRaA), [install SDP 8 on the workstation](https://youtu.be/JJ8kQssB6TU), and [flash and boot the Raspberry Pi 5 Quick Start image](https://youtu.be/zrk8L-q_fCU).
+
+1. Activate a QNX Everywhere license. In QNX Software Center, install the QNX Software Development Platform (SDP) 8.0, which provides the workstation tools, and the Raspberry Pi 5 Quick Start Target Image (`com.qnx.qnx800.quickstart.rpi5`), which goes on the card.
 2. Unpack the image from the SDP images directory as directed by its README. In Raspberry Pi Imager select **Use custom**, load the image, and verify the card you are about to overwrite. Decline Imager customization.
 3. Insert the card with the Pi powered off. Connect Ethernet, or configure Wi-Fi in the boot partition's `wpa_supplicant.conf`, then turn the kit on.
 
-The Pi firmware reads the FAT boot partition and boots the QNX image. `procnto` provides the kernel and process manager. Drivers such as the I²C resource manager run in separate processes. Deploy executables to your home directory on the writable data partition. [QNX image installation](https://www.qnx.com/developers/docs/qnxeverywhere/com.qnx.doc.target_images/topic/qsti/install.html)
+The Pi firmware reads the boot partition on the card. QNX then runs startup code written for this board. It records such details as available memory and timer hardware in a **system page** that it hands to `procnto`. That program contains the microkernel, which schedules work, and the process manager, which starts programs. The boot script can now launch services such as device drivers.[^1]
 
-**Two robots on Wi-Fi** Run `ifconfig bcm0` on each board's console and
-compare the `ether` lines. Some Pi 5 Quick Start images ship with the same
-Wi-Fi MAC address. An access point can then treat both robots as one station
-and disconnect the first when the second joins, even if their IP addresses
-differ. QNX tracks this as QNXE-2016. [QNX Everywhere release notes](https://qnx.com/developers/docs/qnxeverywhere/rel_notes.html)
+On a PC, startup is often reached from the BIOS or a small initial program loader. On this Pi, the board firmware is that earlier step.
 
-If the addresses match, use the console or SSH over Ethernet
-(`ifconfig cgem0` shows the wired address). On each affected board, save a
-backup and open its Wi-Fi firmware settings.
+![Boot sequence on the Raspberry Pi 5 Quick Start image. Pi firmware reads the card, QNX startup fills the system page, procnto starts the microkernel and process manager, the boot script launches drivers, and your program runs later from writable storage.](../production/diagrams/picar-qnx-boot.svg)
+
+On the **Pi console**, find the early image filesystem, a set of files packaged with QNX so it can start before mounting writable storage.
+
+```sh
+pidin syspage=asinfo | grep imagefs
+ls /proc/boot
+df
+```
+
+The first line asks QNX’s inspection tool, `pidin`, for the system page’s address-space information. Look for the memory range labeled `imagefs`. The second command lets you browse files from that image. Use `df` to locate the separately mounted data filesystem. Your home directory on that writable storage is where you will copy the car program in the next lesson.[^2][^3]
+
+**Two robots on Wi-Fi** As of the September 16, 2026 QNX Everywhere release notes, duplicate Wi-Fi MAC addresses are a known issue on the Raspberry Pi 5 Quick Start image (QNXE-2016). That update’s image package is `com.qnx.qnx800.quickstart.rpi5` version 0.5.0, and it supports SDP 8.0.5.[^4] Run `ifconfig bcm0` on each board and compare the `ether` lines. Some Pi 5 Quick Start images ship with the same Wi-Fi MAC address. An access point can then treat both robots as one station and disconnect the first when the second joins, even if their IP addresses differ.
+
+The `picar-qnx` SSH name is created in the next lesson, so these commands use each board’s address. The Quick Start SSH server accepts the `hmac-sha2-256` algorithm. The first password is `qnxuser`. If Wi-Fi has already dropped a board, read its Ethernet address on the console with `ifconfig cgem0` and use that address.
+
+**On the workstation** Accept the host key when SSH asks.
+
+```bat tab=windows
+ssh -o MACs=hmac-sha2-256 qnxuser@PICAR_IP "ifconfig bcm0"
+ssh -o MACs=hmac-sha2-256 qnxuser@PIDOG_IP "ifconfig bcm0"
+```
+
+```sh tab=linux
+ssh -o MACs=hmac-sha2-256 qnxuser@PICAR_IP 'ifconfig bcm0'
+ssh -o MACs=hmac-sha2-256 qnxuser@PIDOG_IP 'ifconfig bcm0'
+```
+
+If the `ether` values match, give each board a locally administered unicast address. For example, a lab could reserve `02:00:00:00:10:01` for PiCar and `02:00:00:00:10:02` for PiDog. Check both are unused on your LAN. `BOARD_IP` below is the Ethernet address of the board you are changing. The editor needs an interactive session, so connect first.
+
+```bat tab=windows
+ssh -o MACs=hmac-sha2-256 qnxuser@BOARD_IP
+```
+
+```sh tab=linux
+ssh -o MACs=hmac-sha2-256 qnxuser@BOARD_IP
+```
+
+**On the board** In that SSH session, save a backup and open the Wi-Fi firmware settings.
 
 ```sh
 wifi_cfg='/etc/wifi/firmware/brcmfmac43455-sdio.raspberrypi,5-model-b.txt'
@@ -40,16 +101,42 @@ test -f "$HOME/wifi-nvram.original" || cp "$wifi_cfg" "$HOME/wifi-nvram.original
 sudo vim "$wifi_cfg"
 ```
 
-Set the `macaddr=` line to a locally administered unicast address assigned
-to that robot. For example, a lab could reserve `02:00:00:00:10:01` for
-PiCar and `02:00:00:00:10:02` for PiDog. Check both are unused on your LAN.
-Save and reboot. On each console run `ifconfig bcm0` again and record the
-new `ether` and `inet` values. DHCP may assign a new IP. With both robots
-powered on, ping each numeric IP from your workstation. To recover, use the
-console or Ethernet to copy `$HOME/wifi-nvram.original` back to the firmware
-settings file with `sudo cp`, then reboot.
+Set the `macaddr=` line to the address you reserved for this robot. Save the file, then reboot.
+
+```sh
+sudo shutdown -S reboot
+```
+
+Reconnect after the reboot. DHCP may assign a new IP, so use the Ethernet address again if Wi-Fi is not up yet. Record the new `ether` and `inet` values from `ifconfig bcm0`. Substitute those `inet` values for the ping targets. Repeat for the other board.
+
+```bat tab=windows
+ssh -o MACs=hmac-sha2-256 qnxuser@BOARD_IP "ifconfig bcm0"
+ping -n 2 PICAR_IP
+ping -n 2 PIDOG_IP
+```
+
+```sh tab=linux
+ssh -o MACs=hmac-sha2-256 qnxuser@BOARD_IP 'ifconfig bcm0'
+ping -c 2 PICAR_IP
+ping -c 2 PIDOG_IP
+```
+
+To restore the original firmware settings, connect over Ethernet and copy the backup back. The Windows command is for Command Prompt, where `$HOME` is left for the QNX shell to expand.
+
+```bat tab=windows
+ssh -o MACs=hmac-sha2-256 qnxuser@BOARD_IP "sudo cp $HOME/wifi-nvram.original /etc/wifi/firmware/brcmfmac43455-sdio.raspberrypi,5-model-b.txt && sudo shutdown -S reboot"
+```
+
+```sh tab=linux
+ssh -o MACs=hmac-sha2-256 qnxuser@BOARD_IP 'sudo cp "$HOME/wifi-nvram.original" /etc/wifi/firmware/brcmfmac43455-sdio.raspberrypi,5-model-b.txt && sudo shutdown -S reboot'
+```
 
 **Checkpoint** Run `uname -a` and `ifconfig` on the QNX console and note the PiCar's address.
+
+[^1]: [QNX startup tasks](https://qnx.com/developers/docs/8.0/com.qnx.doc.neutrino.building/topic/startup/startup_tasks.html)
+[^2]: [QNX pidin](https://www.qnx.com/developers/docs/8.0/com.qnx.doc.neutrino.utilities/topic/p/pidin.html)
+[^3]: [Pi Quick Start filesystem layout](https://qnx.com/developers/docs/qnxeverywhere/com.qnx.doc.target_images/topic/qsti/qnxos_on_rpi.html)
+[^4]: [QNX Everywhere release notes](https://qnx.com/developers/docs/qnxeverywhere/rel_notes.html)
 
 ## 2. Connect and deploy a first C++ executable
 
@@ -58,7 +145,7 @@ settings file with `sudo cp`, then reboot.
 > - Build a C++ program on your workstation for the Raspberry Pi.
 > - Copy the program to the Pi, run it, and verify from its output that it ran on QNX.
 
-Use `qnxuser` on a fresh image. The initial console password is `qnxuser`. Change it with `passwd` and configure SSH key access. Set a separate SSH alias for each board so two kits advertising `qnxpi.local` are easy to distinguish. [QNX console and SSH](https://qnx.com/developers/docs/qnxeverywhere/com.qnx.doc.target_images/topic/qsti/interacting-with-the-system.html)
+In the next few steps you will sign in to the fresh QNX image, give PiCar its own SSH name, build a small C++ program on your workstation, and run that program on the Pi. Use `qnxuser` on a fresh image. The initial console password is `qnxuser`. Change it with `passwd` and configure SSH key access. Set a separate SSH alias for each board so two kits advertising `qnxpi.local` are easy to distinguish.[^1]
 
 Open your SSH configuration file on the workstation.
 
@@ -91,7 +178,7 @@ cd qnx-picar-port
 
 From the repository root, activate the SDP, build the executable and run it on the PiCar. Adjust the SDP path if you installed it elsewhere.
 
-**Source** [`lab/hello_qnx.cpp`](../lab/hello_qnx.cpp). QNX supplies the environment script with the installed SDP. [QNX environment setup](https://www.qnx.com/developers/docs/8.0/com.qnx.doc.neutrino.prog/topic/devel_OS_version.html)
+**Source** [`lab/hello_qnx.cpp`](../lab/hello_qnx.cpp). QNX supplies the environment script with the installed SDP.[^2]
 
 ```bat tab=windows
 call "%USERPROFILE%\qnx800\qnxsdp-env.bat"
@@ -116,9 +203,20 @@ if (uname(&target) != 0) {
 std::cout << target.sysname << " " << target.release << " " << target.machine << "\n";
 ```
 
-The compiler selects QNX headers and an AArch64 target ABI. `uname()` executes on the Pi and supplies the target identity. [QNX C++ compiler reference](https://qnx.com/developers/docs/8.0/com.qnx.doc.neutrino.utilities/topic/g/gcc.html)
+The compiler builds for the Pi’s 64-bit Arm processor and the QNX rules for loading and linking programs. The workstation’s `scp` command copies the file over Secure Shell (SSH). The last line uses SSH to start it on the board, where `uname()` asks the running operating system for its identity. These steps work from a terminal with the QNX toolchain and SSH.[^3][^4]
+
+You can also build and debug from an IDE. The QNX Toolkit for Visual Studio Code is the SDP 8 extension for editing, building, running, and debugging a program on the Pi. Watch the toolkit video for a Hello World session, then use the guide and the Marketplace page to install the extension.[^5][^6][^7] QNX Momentics is the other development environment. If you use either IDE to inspect the target, its target agent, `qconn`, provides debugging and system information. It plays a different role from the SSH server used here.[^8]
 
 **Checkpoint** The deployed executable prints `QNX 8.0.0 RaspberryPi5` on the tested image.
+
+[^1]: [QNX console and SSH](https://qnx.com/developers/docs/qnxeverywhere/com.qnx.doc.target_images/topic/qsti/interacting-with-the-system.html)
+[^2]: [QNX environment setup](https://www.qnx.com/developers/docs/8.0/com.qnx.doc.neutrino.prog/topic/devel_OS_version.html)
+[^3]: [Hello program](../lab/hello_qnx.cpp)
+[^4]: [QNX compiler driver](https://qnx.com/developers/docs/8.0/com.qnx.doc.neutrino.utilities/topic/q/qcc.html)
+[^5]: [How to build, run, and debug QNX apps in VS Code](https://youtu.be/MKWECQRyKpE)
+[^6]: [QNX Toolkit for VS Code](https://www.qnx.com/developers/docs/qnxtoolkit/)
+[^7]: [QNX Toolkit on the Visual Studio Marketplace](https://marketplace.visualstudio.com/items?itemName=qnx.qnx-vscode)
+[^8]: [QNX target agent](https://www.qnx.com/developers/docs/8.0/com.qnx.doc.neutrino.utilities/topic/q/qconn.html)
 
 ## 3. Build and deploy the QNX transport
 
@@ -126,6 +224,7 @@ The compiler selects QNX headers and an AArch64 target ABI. `uname()` executes o
 >
 > - Deploy the PiCar software and run its diagnostics with the car stationary.
 > - Identify the QNX services that connect the program to the Robot HAT and the Pi’s pins.
+> - Use the SEND and REPLY thread states to tell which part of a request is still waiting.
 
 **On the workstation** Use the SDP shell from chapter 2. Build the port, copy the bundle and connect to PiCar.
 
@@ -155,7 +254,15 @@ cd picar-qnx
 ./picar-native --hardware doctor
 ```
 
-The application opens QNX resource-manager paths as file descriptors. Check your user groups and inspect which processes own those device interfaces.
+The Robot HAT is the add-on board that controls the car’s sensors and motors. It talks to the Pi over **I²C** (Inter-Integrated Circuit), a two-wire bus. The sonar uses **GPIO** (general-purpose input/output), pins the Pi can read or drive high or low.
+
+A QNX **resource manager** is an ordinary program that behaves like part of the operating system. It registers a name in the pathname space, which the process manager maintains, and then serves POSIX calls such as `open()` and `devctl()` on that name. The manager can front real hardware, which is what the I²C and GPIO services do, or it can be a software service with no pins behind it. The car program and the manager are separate processes, each with its own memory. The microkernel carries each request and reply between them. The process manager resolves `open()` to the longest matching name, so `/dev/i2c1` reaches the I²C manager rather than a manager registered only at `/dev`.
+
+Running `./picar-native` is the step before any of those calls. The shell asks `procnto` for a new process. The process manager reads the ELF, builds that process’s address space, and starts a thread. That thread is the car. Its device calls leave the process as messages.
+
+![How picar-native executes on QNX. The workstation builds an ELF, scp copies it to the Pi, procnto loads it as a process, and the process messages the I²C and GPIO resource managers.](../production/diagrams/picar-qnx-program-execution.svg)
+
+On PiCar, check the account, the two device paths and the running managers.
 
 ```sh
 id
@@ -168,9 +275,23 @@ bound_message();
 check(picar_i2c_send(i2c_.get(), address, bytes, size), "DCMD_I2C_SEND");
 ```
 
-The C++ client sets a send/reply timeout, then asks the C transport to pack a `devctl()` request. The I²C manager handles the transaction in its own process. `devctl()` reports an error number directly. As you will see in the GPIO chapter, `MsgSend()` reports errors through `errno`. [QNX I²C SEND command](https://www.qnx.com/developers/docs/8.0/com.qnx.doc.neutrino.custom_bsp/topic/i2c/i2c_framework_DCMD_I2C_SEND.html)
+Follow one battery request across the process boundary. First, `open("/dev/i2c1", O_RDWR)` resolves the name and asks the manager to open it for reading and writing. The returned **file descriptor** is a number the car keeps for that connection. Next, `devctl()` sends a device-control message on the connection. The manager receives the message, carries out the bus transfer and replies. Only the payload specified for the HAT goes out on the wires. On Linux the comparable device is `/dev/i2c-N`, where the request goes through the kernel’s I²C driver.[^1][^2][^3]
+
+![I²C access on QNX and Linux. On QNX the PiCar controller and the I²C resource manager are separate user processes, and the microkernel carries the request and reply. On Linux the application enters the kernel through ioctl.](../production/diagrams/picar-i2c-qnx-linux.svg)
+
+If the call is slow, ask **who is waiting for whom?** A car thread shown as `SEND` is waiting for a server thread to accept its request. In `REPLY`, the server has accepted the request and the car is waiting for the result. If the server was already waiting, the car can go straight to `REPLY`. QNX can temporarily give a serving thread the caller’s scheduling priority so it can finish work the caller depends on. The bus still takes time to transfer the bytes.[^4][^5]
+
+`bound_message()` calls `TimerTimeout()` just before the operation. It asks QNX to interrupt a send or reply wait after 20 milliseconds. If a server has already accepted the message and requested control of unblocking, the kernel notifies that server to finish the request. A timeout therefore cannot promise when the motor hardware will respond. On an error, this I²C wrapper checks the number returned by `devctl()`. The GPIO wrapper in chapter 6 checks `errno` when `MsgSend()` returns −1.[^6][^7]
 
 **Checkpoint** `doctor` prints voltage, three reflectance values, and range with the servos and drive motors idle. Set `PICAR_HAT_ADDRESS=0x15` or `0x16` if your HAT uses an alternate address.
+
+[^1]: [How QNX opens a resource](https://www.qnx.com/developers/docs/8.0/com.qnx.doc.neutrino.resmgr/topic/skeleton_ClientSide.html)
+[^2]: [QNX I²C send](https://www.qnx.com/developers/docs/8.0/com.qnx.doc.neutrino.custom_bsp/topic/i2c/i2c_framework_DCMD_I2C_SEND.html)
+[^3]: [Linux I²C device interface](https://docs.kernel.org/i2c/dev-interface.html)
+[^4]: [QNX message states](https://www.qnx.com/developers/docs/8.0/com.qnx.doc.neutrino.lib_ref/topic/m/msgsend.html)
+[^5]: [Message-driven priority inheritance](https://www.qnx.com/developers/docs/8.0/com.qnx.doc.neutrino.sys_arch/topic/ipc_Priority_inheritance_messages.html)
+[^6]: [Port’s timeout and error handling](../native/qnx_io.cpp)
+[^7]: [QNX kernel timeout rules](https://www.qnx.com/developers/docs/8.0/com.qnx.doc.neutrino.lib_ref/topic/t/timertimeout.html)
 
 ## 4. Read the Robot HAT battery ADC
 
@@ -243,7 +364,7 @@ memcpy(message.data, bytes, size);
 return devctl(fd, DCMD_I2C_SEND, &message, sizeof(message.header) + size, NULL);
 ```
 
-Pause other programs that talk to the HAT for the live check. The HAT remembers the chosen input between transfers. If another program selects a reflectance sensor while the battery command is in the middle of its three requests, the bytes can come from different measurements.
+Pause other programs that talk to the HAT for the live check. Imagine that the battery program selects A4, a second program selects reflectance input A0, and the battery program then asks for its two bytes. Every QNX request could succeed and the number could still describe the wrong input. The HAT remembers the most recent selection. The resource manager sees three separate requests and can serve another client between them. [Channel selection and reads](../native/control.cpp) · [QNX transport](../native/transport.c)
 
 **Checkpoint** Explain how the simulated bytes `0C 80` become 7.74 volts. Record your live reading and how many battery lights are on with the motors idle. Use the V4 table to interpret what you observed.
 
@@ -269,6 +390,8 @@ Counts Car::grayscale()
 
 Hold a bright surface below the module and slide a dark strip under the left, center and right channels. Record the three readings each time. Support the car and measure the readings with the floor farther away to identify a cliff signal. Keep the motors idle during calibration.
 
+How many times does the program wait for the bus manager to reply? Each of A0, A1 and A2 needs one selection and two byte reads. The three numbers on one output line therefore took **nine separate requests**, one after the other. Keep the strip still while collecting a reference value. If it moves during the read, the left and right values can describe different positions. Later the drive loop measures its total time even when each individual bus request succeeds. [Reflectance sampling](../native/control.cpp) · [QNX bus requests](../native/qnx_io.cpp)
+
 Choose a line threshold between the dark and bright readings for each sensor, and a lower cliff threshold using your measurements. The native client reads the same key/value format as the SunFounder calibration file.
 
 ```sh
@@ -288,6 +411,7 @@ Replace the example numbers with your measurements. Pass `--config course.conf` 
 >
 > - Use the time between a sound pulse and its echo to measure the distance to a target.
 > - Check how the program handles a missing echo.
+> - Explain why repeated readings can differ with the target held still.
 
 **Sources** [`picar-native` sonar command](../native/lab.cpp) · [QNX echo measurement](../native/qnx_io.cpp)
 
@@ -295,7 +419,7 @@ Replace the example numbers with your measurements. Pass `--config course.conf` 
 ./picar-native --hardware sonar
 ```
 
-D2 is BCM 27 for trigger and D3 is BCM 22 for echo. Move a flat target between two marked distances. The client generates a short trigger and measures the interval between echo edges.
+The HAT connector labeled D2 drives the trigger on GPIO pin 27. D3 reads the echo on GPIO pin 22. These are the Pi’s GPIO signal numbers. Move a flat target between two marked distances. The client briefly drives the trigger high to start a sound burst. The sensor then holds the echo pin high for the time the sound takes to reach the target and come back.
 
 ```cpp native/qnx_io.cpp
 GpioMessage* reply = operation == read_level ? &message : nullptr;
@@ -305,7 +429,9 @@ if (MsgSend(gpio_.get(), &message, sizeof(message),
 }
 ```
 
-The opened `/dev/gpio/msg` descriptor is a connection to the GPIO resource manager. The thread blocks for the reply or times out. This implementation polls levels through bounded IPC. Its measured edge time includes scheduling and message overhead. A system with tighter ranging requirements could timestamp edges closer to the hardware. [QNX Raspberry Pi GPIO ABI](https://github.com/qnx/Raspberry-Pi-Hardware-Component-Samples/blob/main/common/system/gpio/sys/rpi_gpio.h)
+Trace a **read** through `MsgSend()`. QNX copies the request to the GPIO manager. The manager samples the pin and replies. QNX copies the reply into the car’s `message` variable, where the client reads `value`. A **write** passes zero bytes of reply space and still waits for the manager’s success or error. That is why a successful write lets the client move on to its next instruction. [PiCar GPIO client](../native/qnx_io.cpp) · [QNX MsgSend](https://www.qnx.com/developers/docs/8.0/com.qnx.doc.neutrino.lib_ref/topic/m/msgsend.html) · [Pi GPIO message layout](https://github.com/qnx/Raspberry-Pi-Hardware-Component-Samples/blob/main/common/system/gpio/sys/rpi_gpio.h)
+
+Where does the stopwatch start? The client repeatedly asks for the pin level, an approach called **polling**. It timestamps the replies that first report high and low. A two-millisecond high interval corresponds to about 34 cm. The delays between each electrical edge and the corresponding reply can differ, so the distance can vary even with the card held still. In a QNX driver that owns a hardware interrupt, a thread can sleep in `InterruptWait()` until the hardware signals an event. This PiCar client samples through the existing GPIO manager. Hold the card at one mark, take three readings and compare their spread with the change when you move the card to the second mark. [QNX interrupt wait](https://www.qnx.com/developers/docs/8.0/com.qnx.doc.neutrino.lib_ref/topic/i/interruptwait.html)
 
 **Exercise** Run `./picar-native --scenario no-echo sonar` and explain why unavailable range makes the motion loop hold. [Sonar command source](../native/lab.cpp) · [Missing-echo simulation](../native/sim_io.cpp)
 
@@ -334,7 +460,7 @@ const double pulse_us = 500 + (angle + 90) * 2000 / 180;
 return static_cast<unsigned>(pulse_us * period / 20'000);
 ```
 
-Pan is P0, tilt P1 and steering P2. The app applies axis limits and offsets and sends a PWM value to the HAT MCU. The MCU maintains its 50 Hz pulse train between writes, leaving QNX to schedule sensor acquisition and control.
+Pan is P0, tilt P1 and steering P2. **Pulse-width modulation (PWM)** sets an angle by varying how long the electrical signal stays high. After applying limits and calibration, the app sends the setting to the HAT’s microcontroller, the chip that controls its outputs. The chip repeats the servo signal every 20 milliseconds. You can finish the steering command and still see the pulses on an instrument connected to P2. In chapter 9 a QNX *pulse* means a software notification that wakes a thread. Only the HAT’s electrical pulse goes to the servo pin. [Servo timing and HAT register writes](../native/control.cpp)
 
 **Exercise** Use the slider to predict the steering packet at 0° and +30°. Compare its register byte with `0x20 + 2`.
 
@@ -372,6 +498,7 @@ The controller zeros duty before reversing an active motor. If a stop write fail
 >
 > - Explain how a recurring QNX timer notification sets the pace of the driving loop.
 > - Predict how the car handles a simulated obstacle, a drop-off, or a missing distance reading.
+> - Observe the waiting thread and distinguish a late wake-up from time spent reading sensors and writing motors.
 
 **Sources** [`picar-native` follow command](../native/lab.cpp) · [Simulated scenarios](../native/sim_io.cpp)
 
@@ -393,7 +520,7 @@ if (*sample.range_cm <= stop_cm) {
 }
 ```
 
-On QNX, a monotonic timer delivers one pulse every 100 ms. The controller waits for the pulse, reads the sensors, and applies a steering and duty update only while the inputs and time budget permit it. Run the fixtures directly on QNX to exercise the same kernel timer with repeatable inputs.
+On QNX, `Tick` creates a private **channel**, a place where its thread can receive notifications. `ConnectAttach()` gives the timer a route back to that channel. `timer_create()` selects a monotonic clock, which measures elapsed time independently of the date. `timer_settime()` sets both the first expiration and the repeating interval to 100 milliseconds. At expiration QNX sends a **pulse**, a small one-way notification. The waiting thread becomes ready to run. The scheduler decides when it actually gets a processor. The program checks the time again before driving the motors. [PiCar timer and drive loop](../native/lab.cpp) · [QNX timer creation](https://www.qnx.com/developers/docs/8.0/com.qnx.doc.neutrino.lib_ref/topic/t/timer_create.html)
 
 ```cpp native/lab.cpp
 if (TimerTimeout(CLOCK_MONOTONIC, _NTO_TIMEOUT_RECEIVE, nullptr, &timeout, nullptr) == -1
@@ -404,7 +531,22 @@ if (TimerTimeout(CLOCK_MONOTONIC, _NTO_TIMEOUT_RECEIVE, nullptr, &timeout, nullp
 }
 ```
 
-Compare `worst_wakeup_us` and `worst_sample_to_motor_us` with and without a camera stream. These are observed wake-up lateness and sample-to-write times. On an instrumented target, inspect thread scheduling and blocking in QNX System Profiler. [QNX pulse receive](https://qnx.com/developers/docs/8.0/com.qnx.doc.neutrino.getting_started/topic/s1_msg_MsgReceivePulse.html) · [QNX System Profiler](https://qnx.com/developers/docs/8.0/com.qnx.doc.ide.userguide/topic/sysprof_editor.html)
+`MsgReceivePulse()` takes the next pulse or puts the thread to sleep. The 200-millisecond receive timeout above gives the program a way out if no pulse arrives. The **100-millisecond control period** is a separate limit. A thread can receive a pulse successfully and still run too late to act on it. [QNX pulse receive](https://www.qnx.com/developers/docs/8.0/com.qnx.doc.neutrino.lib_ref/topic/m/msgreceivepulse.html)
+
+**Observe a waiting thread.** Paste this block into the QNX shell from the deployed directory. It runs five seconds of simulated clear-road input. The real QNX kernel supplies the timer. The shell’s `$!` is the process ID of the program just started in the background.
+
+**Sources** [Simulated clear road](../native/sim_io.cpp) · [Controller and timing counters](../native/lab.cpp)
+
+```sh
+./picar-native --scenario clear follow 5 &
+car_pid=$!
+sleep 1
+pidin -p "$car_pid" threads
+pidin -p "$car_pid" timers
+wait "$car_pid"
+```
+
+Look in the thread-state column for `RECEIVE` between ticks. A snapshot might catch the thread running instead. In the timer listing, look for the repeating interval. In the final summary, `worst_wakeup_us` is the largest observed delay between a scheduled tick and the loop resuming, including a wake-up that leads to a stop. `worst_sample_to_motor_us` measures from the start of sampling through the return of a motor command. If no motor update finished, that second counter stays zero. The two maxima can come from different ticks. Repeat the same simulation while streaming the camera in chapter 11. For a recording of which thread ran or waited at each instant, use System Profiler on an instrumented QNX image. [QNX pidin](https://www.qnx.com/developers/docs/8.0/com.qnx.doc.neutrino.utilities/topic/p/pidin.html) · [QNX System Profiler](https://qnx.com/developers/docs/8.0/com.qnx.doc.ide.userguide/topic/sysprof_editor.html)
 
 **Checkpoint** The obstacle fixture permits three updates and then stops. The cliff and no-echo fixtures hold before applying duty.
 
@@ -414,6 +556,7 @@ Compare `worst_wakeup_us` and `worst_sample_to_motor_us` with and without a came
 >
 > - Check whether QNX detects the USB microphone and exposes an audio interface.
 > - Record and play back a clip to verify you captured recognizable sound.
+> - Distinguish submitting a USB request from receiving its samples.
 
 ```sh
 sudo pidin ar | grep -E 'io-snd|mm-renderer'
@@ -422,7 +565,7 @@ arecord -l
 sudo usb -avvv
 ```
 
-`io-snd` exposes supported playback and capture endpoints. With an endpoint present, record using `arecord -d 1 pcm.wav` and play through `mmrplay pcm.wav`. The stock V4 speaker uses I²S and needs an audio route beyond the tested USB configuration. [QNX Quick Start audio](https://qnx.com/developers/docs/qnxeverywhere/com.qnx.doc.target_images/topic/qsti/next-steps.html#audio)
+Digital audio stores the level of a sound wave as a sequence of numbers, or **samples**. This representation is called **pulse-code modulation (PCM)**. A PCM endpoint is an input or output that a program can open to read or play those samples. The USB listing shows whether the bus detected the microphone. The QNX sound service, `io-snd`, supplies supported audio endpoints. Check `arecord -l` for an input and `aplay -l` for an output. With both available, record a word using `arecord -d 1 pcm.wav` and listen for it using `mmrplay pcm.wav`. The stock V4 speaker uses Inter-IC Sound (I²S), a separate digital audio connection. [QNX Quick Start audio](https://qnx.com/developers/docs/qnxeverywhere/com.qnx.doc.target_images/topic/qsti/next-steps.html#audio)
 
 The tested `08bb:2902` mic enumerated at the USB layer. Its PCM driver logged a `BLOCK_TRANSFER` error. Try the native helper for this device. On the workstation, build and deploy it to the directory created in chapter 3.
 
@@ -458,7 +601,9 @@ if (status == 0) {
 }
 ```
 
-`io-usb-otg` executes the transfer. A completion callback posts a semaphore, so the waiting thread can inspect packet lengths and write PCM. [QNX USB endpoint I/O](https://www.qnx.com/developers/docs/qnxeverywhere/com.qnx.doc.qpg/topic/driver_USB_IO_endpoints.html)
+Follow one group of packets. `usbd_io()` submits the request to QNX’s USB service, `io-usb-otg`. Success here means the service accepted the work. Later the USB library calls `completed()`. It calls `sem_post()` to increment a **semaphore**, a counter the recording thread can wait on. Even if the callback runs first, that count is available when the recorder reaches its wait. Once awake, the recorder checks the transfer status and each packet’s length before writing any samples. [USB helper and completion callback](../native/usb_mic.c) · [QNX USB endpoint I/O](https://www.qnx.com/developers/docs/qnxeverywhere/com.qnx.doc.qpg/topic/driver_USB_IO_endpoints.html)
+
+There are two time limits to point out in the code. The `1000` in `usbd_io()` gives the USB request one second. The helper separately gives the recording thread two seconds to hear from the callback. `sem_clockwait()` uses an absolute deadline on `CLOCK_MONOTONIC`, the elapsed-time clock. Correcting the Pi’s date while it records leaves the waiting budget intact. An interrupted wait retries against that same deadline. If the wait times out, the helper asks the USB stack to abort the pipe. [QNX sem_clockwait](https://www.qnx.com/developers/docs/8.0/com.qnx.doc.neutrino.lib_ref/topic/s/sem_clockwait.html)
 
 **Checkpoint** A one-second recording contains 48,000 mono 16-bit samples. Explain which service handles USB discovery and which layer exposes a PCM device.
 
@@ -469,7 +614,7 @@ if (status == 0) {
 > - Capture a still image and verify the live camera stream.
 > - Trace how a QNX pulse signals that a frame is ready and how the program turns it into an image.
 
-The camera ribbon carries two kinds of traffic. I²C sets registers on the OV5647, including its exposure and stream enable. Two high-speed CSI-2 lanes carry the pixels into the Pi 5's RP1 receiver. Reading the chip ID proves the control bus works. Seeing your scene in successive frames also exercises the lanes, DMA buffers, image processor and QNX client.
+The camera ribbon carries two kinds of traffic. I²C lets the Pi read and change settings on the OV5647 sensor, including exposure. Two high-speed lanes carry the pixels to RP1, the Pi 5’s input/output chip. That link is called Camera Serial Interface 2 (CSI-2). The platform uses direct memory access (DMA) to place image data in memory for processing. Reading the chip’s identification number checks the settings connection. Seeing your scene change in successive pictures checks the pixel path all the way to the QNX client.
 
 Install the Sensor Framework Base and Camera API SDK packages in your workstation's QNX SDP. From the repository, build the plugin and native client, then deploy them together. Include any other helpers your deployed exercises use.
 
@@ -538,7 +683,7 @@ SIGEV_PULSE_INIT(&event, connection, -1, _PULSE_CODE_MINAVAIL, 0);
 int result = camera_enable_viewfinder_event(camera, CAMERA_EVENTMODE_READONLY, &key, &event);
 ```
 
-Sensor Framework delivers a pulse on the client's QNX channel when a frame is ready. The pulse wakes the waiting thread. The key identifies which viewfinder buffer it can borrow.
+Chapter 9 used a pulse to say “time for another control cycle.” Here it means “a preview frame is ready.” `SIGEV_PULSE_INIT()` describes the notification, and `camera_enable_viewfinder_event()` subscribes to it and returns an **event key**, a handle for that subscription. The small pulse carries a code. The pixels stay in a separate image buffer. After receiving the pulse, the application passes the key to `camera_get_viewfinder_buffers()` to borrow the available image. That same key works for successive frames. [Snapshot client](../native/snapshot.c) · [QNX Camera API buffer retrieval](https://qnx.com/developers/docs/7.1/com.qnx.doc.camera/topic/camera_get_viewfinder_buffers.html)
 
 ```c native/snapshot.c
 camera_buffer_t frame;
@@ -557,7 +702,7 @@ if (result == CAMERA_EOK) {
 }
 ```
 
-The client releases the first NV12 buffers while exposure settles. For each following frame, it reads the luma rows by stride, then locates their shared U/V rows using the chroma offset and chroma stride. It converts the samples to RGB for the PPM. Returning the borrowed buffer even when output fails lets the producer reuse it on the next frame.
+The client returns the first NV12 image buffers while exposure settles. For each following frame, it uses the row spacing (stride) to locate brightness and color samples and converts them to red, green and blue values for the image file. **Trace a failed save:** if `save_frame()` reports a disk error, which call still runs? `camera_return_buffer()` releases the borrowed image for reuse. Keeping buffers indefinitely would eventually leave the producer with nowhere to put the next image. Returning the image and receiving the pulse are separate steps. [Snapshot client](../native/snapshot.c) · [QNX Camera API event mode](https://qnx.com/developers/docs/7.1/com.qnx.doc.camera/topic/manual/camera_event_mode.html)
 
 On the workstation, run `ssh -N -L 8080:127.0.0.1:8080 picar-qnx` and open `http://127.0.0.1:8080/`. The browser server keeps the native client running and encodes successive frames with TurboJPEG. Compare the current JPEG at `/snapshot.jpg` to the changing scene at `/stream.mjpg`. [Stream implementation](../qnx_picar/stream.py)
 
@@ -569,6 +714,7 @@ On the workstation, run `ssh -N -L 8080:127.0.0.1:8080 picar-qnx` and open `http
 >
 > - Write and test code that reads the camera sensor’s identification number.
 > - Verify the sensor responds on the Pi and explain what a separate image capture checks.
+> - Trace how closing the camera wakes the worker and lets it finish before releasing the hardware.
 
 The PiCar camera answered on I²C long before it produced a usable picture. In this lab you will write the part that identifies the sensor, connect it to an actual QNX bus, and trace how the finished driver gets the first frame to a client. The first exercise uses a workstation C++17 compiler. The Windows tab for that exercise uses the Windows Subsystem for Linux (WSL). The target exercise adds a QNX SDP 8 toolchain and a Pi 5 with an OV5647.
 
@@ -679,14 +825,22 @@ api.start_preview = start_camera;
 api.stop_preview = stop_camera;
 ```
 
-The order of those calls matters. Configuration programs a 1536×864 RAW10 sensor mode and leaves the transmitter idle. On this QNX Pi 5 platform, the service arms CSI **after** the start callback returns. Waiting inside that callback would prevent the very event the driver needs. The callback starts a worker. Its steady-clock deadline bounds the wait to two seconds, and its condition variable lets a close request wake it early.
+Configuration sets the sensor to send 1536×864 raw images with ten bits per sample (RAW10) and leaves its transmitter idle. On this QNX Pi 5 platform, the service prepares the camera receiver **after** the start callback returns. Waiting inside that callback would prevent the service from reaching the step that makes the receiver ready. The callback starts a worker thread and returns. The worker gives the receiver two seconds to become ready, checking elapsed time between attempts.
 
 ```cpp native/ov5647_camera.cpp
 if (!camera.requested) return;
 if (result == EOK) result = ov5647_start(&camera.bus);
 ```
 
-Here, `result` comes from `camera.link.start()`. That board-specific method checks the active lanes, virtual channel, RAW10 type and frame geometry. It selects the 400–449 Mb/s receiver range for the sensor's roughly 408 Mb/s per lane. Once the receiver is ready, the worker enables the sensor stream. During shutdown, the driver clears the request, wakes and joins the worker, then releases hardware. Joining while holding the worker's mutex would deadlock teardown. [Receiver checks](../native/ov5647_link.cpp) · [Start and stop implementation](../native/ov5647_camera.cpp)
+Here, `result` comes from `camera.link.start()`. That board-specific method checks the active lanes, virtual channel, RAW10 type and frame geometry. It selects the 400–449 Mb/s receiver range for the sensor's roughly 408 Mb/s per lane. Once the receiver is ready, the worker enables the sensor stream. [Receiver checks](../native/ov5647_link.cpp)
+
+**What if you close the camera while the worker is waiting?** The worker and the stop callback run in the same process and share a flag called `requested`. A **mutex** is a lock that lets one thread at a time inspect or change that state. A **condition variable** lets the worker release the lock and sleep while another thread can change the flag. Look at the exact condition in the wait.
+
+```cpp native/ov5647_camera.cpp
+camera.changed.wait_for(lock, 5ms, [&camera] { return !camera.requested; });
+```
+
+The worker checks the flag with the lock held. On a five-millisecond timeout it can poll the receiver again. On close, `join_starter()` clears the flag under the same lock, releases it, and wakes the worker. The worker reacquires the lock, sees the stop request and exits. Then `join()` returns, so the driver can release the hardware. Holding the worker’s lock during `join()` would leave each thread waiting for the other. This same-process synchronization pattern works on Linux too. The reason PiCar needs it here is the order of the QNX camera callbacks. [Plugin startup and shutdown](../native/ov5647_camera.cpp) · [QNX condition-variable wait](https://www.qnx.com/developers/docs/8.0/com.qnx.doc.neutrino.lib_ref/topic/p/pthread_cond_wait.html)
 
 ### Check the driver at each boundary
 
@@ -735,7 +889,7 @@ Verify the wheel direction on the raised car. After calibration, place the car o
 ./picar-native --hardware --arm --hat v4 --config course.conf follow 2
 ```
 
-Watch the steering correct toward the line, then repeat with the obstacle in view of the range sensor. Use the stop reason and timing counters to explain what happened. The GPIO service delivered echo levels, the C++ loop chose a steering and duty update, and the I²C client sent the command to the HAT.
+Watch the steering correct toward the line, then repeat with the obstacle in view of the range sensor. Save the summary from each run. For `stop=obstacle`, find the range check that prevented another drive update. For `stop=control deadline`, trace the three checks around the scheduled wake-up, steering and motor write. A large `worst_wakeup_us` points to a late start. A large `worst_sample_to_motor_us` tells you that a completed read-and-write sequence took time, including time spent waiting on device services. Work that stopped before the motor write has no sample-to-motor measurement. Match the line of terminal output to the wheels in your video before drawing a conclusion. [Drive loop and timing summary](../native/lab.cpp) · [Stop reasons](../native/control.cpp)
 
 **Exercise** Lower one of the simulated sensor values beneath its cliff threshold or move a target within range on the bench. Compare the two stop paths.
 

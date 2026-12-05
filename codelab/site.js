@@ -92,8 +92,12 @@ function openLesson(index) {
 }
 
 window.addEventListener("hashchange", () => {
-  const index = lessonIndex(currentFragment());
-  if (index >= 0) showLesson(index, true);
+  const fragment = currentFragment();
+  const index = lessonIndex(fragment);
+  if (index < 0) return;
+  const atLesson = fragment === lessons[index].id;
+  showLesson(index, atLesson);
+  if (!atLesson) document.getElementById(fragment)?.scrollIntoView({ block: "start" });
 });
 
 previous.addEventListener("click", () => {
@@ -279,4 +283,8 @@ mobileToggle.hidden = false;
 addCopyButtons();
 addPlatformTabs();
 updatePwm();
-showLesson(Math.max(0, initialIndex));
+const start = Math.max(0, initialIndex);
+showLesson(start);
+if (requested && requested !== lessons[start].id) {
+  document.getElementById(requested)?.scrollIntoView({ block: "start" });
+}

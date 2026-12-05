@@ -1,0 +1,82 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1920" height="1080" viewBox="0 0 1600 900" role="img" aria-labelledby="title description">
+  <title id="title">QNX request and reply vs. a pulse</title>
+  <desc id="description">On the left, a client thread sends a request to a resource manager, waits for it to receive and process the request, and resumes when it gets a reply or an error. On the right, a timer or camera event delivers a one-way pulse to a channel, waking the thread waiting in MsgReceivePulse. For a camera event, the client retrieves the image buffer in a separate call.</desc>
+  <defs>
+    <marker id="cyan-arrow" markerWidth="9" markerHeight="9" refX="7" refY="4" orient="auto" markerUnits="strokeWidth">
+      <path d="M0 0 8 4 0 8Z" fill="#68e1d2"/>
+    </marker>
+    <marker id="amber-arrow" markerWidth="9" markerHeight="9" refX="7" refY="4" orient="auto" markerUnits="strokeWidth">
+      <path d="M0 0 8 4 0 8Z" fill="#ffc67d"/>
+    </marker>
+    <style>
+      text { font-family: "Segoe UI", Arial, sans-serif; fill: #f4f7fc; }
+      .title { font-size: 56px; font-weight: 700; }
+      .heading { font-size: 34px; font-weight: 700; }
+      .name { font-size: 27px; font-weight: 700; }
+      .body { font-size: 24px; fill: #c6d4e4; }
+      .small { font-size: 22px; fill: #c6d4e4; }
+      .code { font-family: Consolas, monospace; font-size: 24px; }
+      .cyan { fill: #68e1d2; }
+      .amber { fill: #ffc67d; }
+      .cyan-line { stroke: #68e1d2; stroke-width: 3.5; marker-end: url(#cyan-arrow); }
+      .amber-line { stroke: #ffc67d; stroke-width: 3.5; marker-end: url(#amber-arrow); }
+      .life { stroke: #62788f; stroke-width: 2; stroke-dasharray: 7 8; }
+    </style>
+  </defs>
+
+  <rect width="1600" height="900" fill="#0a1422"/>
+  <text class="title" x="64" y="98">QNX request and reply vs. a pulse</text>
+  <text class="body" x="66" y="137">Two ways to communicate in the PiCar codelab</text>
+
+  <rect x="64" y="172" width="720" height="622" rx="22" fill="#101e30" stroke="#334a60" stroke-width="2"/>
+  <rect x="816" y="172" width="720" height="622" rx="22" fill="#101e30" stroke="#334a60" stroke-width="2"/>
+  <text class="heading cyan" x="100" y="228">Synchronous request and reply</text>
+  <text class="heading amber" x="852" y="228">One-way pulse</text>
+
+  <rect x="100" y="262" width="248" height="61" rx="10" fill="#163242" stroke="#58b9b1" stroke-width="2"/>
+  <rect x="493" y="262" width="255" height="61" rx="10" fill="#163242" stroke="#58b9b1" stroke-width="2"/>
+  <text class="name" x="224" y="302" text-anchor="middle">Client thread</text>
+  <text class="name" x="620" y="302" text-anchor="middle">Resource manager</text>
+  <path class="life" d="M224 324V708 M620 324V649"/>
+
+  <path class="cyan-line" d="M225 391H609"/>
+  <text class="code cyan" x="422" y="375" text-anchor="middle">MsgSend() or devctl()</text>
+  <text class="small" x="422" y="427" text-anchor="middle">Request through the kernel</text>
+
+  <rect x="107" y="459" width="234" height="117" rx="10" fill="#1a3045"/>
+  <rect x="503" y="459" width="234" height="117" rx="10" fill="#1a3045"/>
+  <text class="name" x="224" y="494" text-anchor="middle">Client waits</text>
+  <text class="small" x="224" y="529" text-anchor="middle">SEND if queued</text>
+  <text class="small" x="224" y="555" text-anchor="middle">REPLY after receive</text>
+  <text class="name" x="620" y="508" text-anchor="middle">Server handles</text>
+  <text class="name" x="620" y="541" text-anchor="middle">the request</text>
+  <path class="cyan-line" d="M619 644H235"/>
+  <text class="body cyan" x="422" y="628" text-anchor="middle">Reply or error</text>
+  <circle cx="224" cy="708" r="6" fill="#68e1d2"/>
+  <text class="name" x="224" y="754" text-anchor="middle">Client continues</text>
+
+  <rect x="852" y="262" width="287" height="61" rx="10" fill="#302a2c" stroke="#b98d5b" stroke-width="2"/>
+  <rect x="1241" y="262" width="259" height="61" rx="10" fill="#302a2c" stroke="#b98d5b" stroke-width="2"/>
+  <text class="name" x="995" y="302" text-anchor="middle">Timer or camera</text>
+  <text class="name" x="1370" y="302" text-anchor="middle">Receiving thread</text>
+  <path class="life" d="M995 324V504 M1370 324V656"/>
+
+  <rect x="1226" y="365" width="288" height="60" rx="10" fill="#1a3045"/>
+  <text class="code amber" x="1370" y="403" text-anchor="middle">MsgReceivePulse()</text>
+  <path class="amber-line" d="M995 504H1359"/>
+  <text class="name amber" x="1181" y="487" text-anchor="middle">Pulse</text>
+  <text class="small" x="1181" y="540" text-anchor="middle">Kernel delivers to channel</text>
+
+  <rect x="1253" y="578" width="234" height="58" rx="10" fill="#1a3045"/>
+  <text class="name" x="1370" y="617" text-anchor="middle">Thread wakes</text>
+  <circle cx="1370" cy="656" r="6" fill="#ffc67d"/>
+
+  <rect x="852" y="689" width="648" height="83" rx="10" fill="#1b2b3b"/>
+  <path d="M1176 705V756" stroke="#60748a" stroke-width="2"/>
+  <text class="name" x="876" y="726">Drive timer</text>
+  <text class="small" x="876" y="754">Control tick every 100 ms</text>
+  <text class="name" x="1200" y="726">Camera event</text>
+  <text class="small" x="1200" y="754">Frame is available</text>
+
+  <text class="body" x="800" y="858" text-anchor="middle">The camera client retrieves the image buffer in a separate call.</text>
+</svg>

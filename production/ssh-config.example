@@ -1,0 +1,9 @@
+# Copy this block into %USERPROFILE%\.ssh\config
+# The PiCar Quick Start image needs the MAC line on Windows OpenSSH.
+# Add a Ciphers line only if SSH reports "Corrupted MAC on input".
+
+Host picar-qnx
+    HostName 192.168.2.35
+    User qnxuser
+    MACs hmac-sha2-256
+    # Ciphers aes128-ctr
