@@ -125,7 +125,9 @@ def mobile(browser, url):
         expect(page.get_by_role("heading", name="Follow camera data through QNX pulses")).to_be_visible()
         expect(toggle).to_have_attribute("aria-expanded", "false")
         build = page.locator("[data-lesson]:visible .platform-code").first
-        build.get_by_role("tab", name="Linux").tap()
+        linux = build.get_by_role("tab", name="Linux")
+        linux.evaluate("tab => tab.scrollIntoView({block: 'center'})")
+        linux.tap()
         expect(build.get_by_role("tabpanel", name="Linux")).to_be_visible()
         assert page.evaluate("document.documentElement.scrollWidth === window.innerWidth")
         page.get_by_role("button", name="Next lesson").click()
@@ -145,7 +147,9 @@ def mobile(browser, url):
         expect(lesson.locator(".learning-outcomes li")).to_have_count(3)
         build = lesson.locator(".platform-code").first
         expect(build.get_by_role("tabpanel", name="Linux")).to_contain_text("python3 scripts/build_speed_artifact.py")
-        build.get_by_role("tab", name="Windows").tap()
+        windows = build.get_by_role("tab", name="Windows")
+        windows.evaluate("tab => tab.scrollIntoView({block: 'center'})")
+        windows.tap()
         expect(build.get_by_role("tabpanel", name="Windows")).to_contain_text("wsl python3")
         assert page.evaluate("document.documentElement.scrollWidth === window.innerWidth")
         page.get_by_role("button", name="Finish codelab").click()

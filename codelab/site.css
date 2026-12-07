@@ -16,7 +16,7 @@
 
 *, *::before, *::after { box-sizing: border-box; }
 [hidden] { display: none !important; }
-html { scroll-padding-top: 5.5rem; }
+html { scroll-padding-block: 5.5rem 4.5rem; }
 body { margin: 0; background: var(--background); color: var(--ink); line-height: 1.65; }
 a { color: #1f6249; text-underline-offset: .18em; }
 a:hover { color: #114131; }
