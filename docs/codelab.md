@@ -5,6 +5,7 @@
 > - Deploy a C++ program to PiCar-X.
 > - Explain how QNX connects the program to the robot’s sensors and motors.
 > - Verify that PiCar and PiDog complete a shared mission.
+> - Deliver a motor configuration update to PiCar over the network and verify rollback.
 
 We ported the driving and sensor controls from SunFounder’s original PiCar-X kit libraries to QNX 8. On Raspberry Pi OS, the **PiCar-X** Python library provides car commands such as `set_dir_servo_angle(10)`. It uses SunFounder’s **Robot HAT** library to send that steering command to the servo through the add-on board. Our port keeps familiar Python calls and implements the hardware access through QNX device services.
 
@@ -1086,3 +1087,164 @@ Read the two terminal logs together. PiCar should report `intent=APPROACH_AND_LO
 [^3]: [QNX POSIX Publish Subscribe](https://github.com/qnx/qnx-posix-publish-subscribe)
 [^4]: [ROS 2 QoS policies](https://github.com/ros2/ros2_documentation/blob/rolling/source/ROS-Framework/interfaces/topics/About-Quality-of-Service-Settings.rst)
 [^5]: [QNX OS for Safety](https://qnx.software/en/software/products-and-solutions/qnx-os-and-os-for-safety)
+
+## 15. Update PiCar motor duty over the air with Mender
+
+> ### Learning outcomes
+>
+> - Package one motor setting for a compatible QNX target and trace how the Pi downloads it.
+> - Use the same drive request before and after installation to check the new setting before committing it.
+> - Roll back a pending update and verify both the restored file and the controller’s behavior.
+
+Suppose a deployed PiCar needs a gentler drive setting. Can we change it, check that both controllers honor it, and recover the previous setting if the check fails? An **over-the-air (OTA) update** delivers a change over the network. The new configuration file contains just the digits `50` and a newline. At that setting a request of 64 produces 32% **motor duty**. Duty is the fraction of each power cycle for which the controller applies power. Wheel speed also depends on the battery, load and surface.
+
+Northern.tech contributed the Mender client port to QNX. We used the packaged client on a Raspberry Pi 5 running QNX 8. Our contribution is the PiCar setting, its integration into the Python and C++ controllers, and the tools and acceptance test below. This is an **application configuration update in standalone mode**. The original runtime is deployed in chapter 3. The OTA changes one persistent file and requires no reboot.[^1][^2]
+
+### Follow the update across the network
+
+| Who acts | What happens |
+| --- | --- |
+| Workstation | The builder puts the setting and its installation instructions in a Mender **Artifact**, a versioned update package. The installer serves that one file on the workstation’s loopback address, reachable locally. |
+| Workstation → PiCar | The installer opens an authenticated Secure Shell (SSH) connection, sets up reverse port forwarding and starts `mender-update install` on the Pi. The forwarding gives the Pi a local port through which it can reach the workstation’s file server. |
+| PiCar → workstation | The **client on the Pi** requests the Artifact through that tunnel. A successful HTTP download shows that bytes arrived. Mender checks device compatibility and payload checksums, then invokes the installed `single-file` **Update Module**, the program that knows how to apply this payload. |
+| PiCar | The module backs up the existing file and replaces it. The new value is available while the update is still pending. The operator tests the application and chooses `commit` or `rollback`. |
+
+### Prepare the QNX target
+
+Keep a workstation terminal at the repository root and a second terminal connected with `ssh picar-qnx` using the alias from chapter 2. Use the current chapter 3 bundle in `~/picar-qnx` on the Pi. Older controllers can keep driving at the original duty even after Mender successfully installs the file. Stop any active drive session before changing its policy. This exercise uses a standalone lab device. A board already enrolled in managed deployments should use its existing update workflow.
+
+**On PiCar**, install the client and check the device type, Update Module and storage. The bench used client `5.2.0`, reported `device_type=qnx-aarch64le` and had both directories on the persistent `/data` filesystem. If your image stores Mender state on volatile storage, follow the QNX setup guide before proceeding. Its instructions also cover enrollment for server-managed deployments.[^3]
+
+```sh
+sudo apk update
+sudo apk add mender mender-doc
+mender-update --version
+cat /var/lib/mender/device_type
+ls -l /usr/share/mender/modules/v3/single-file
+df -P /var/lib/mender /data
+```
+
+On a **fresh, full-range car**, give the module a real baseline to back up. An absent file means 100 to our controllers, but the module can only restore a file it actually backed up. A pre-existing policy is part of the car’s current configuration. Read it before proceeding.
+
+```sh
+if [ ! -e /data/picar-x/speed-percent ]; then
+    sudo mkdir -p /data/picar-x &&
+        sudo sh -c 'set -C; umask 022; echo 100 > /data/picar-x/speed-percent'
+fi
+cat /data/picar-x/speed-percent
+```
+
+### Build and inspect the two Artifacts
+
+Install Mender’s `mender-artifact` tool in Ubuntu under Windows Subsystem for Linux (WSL) or on your Linux workstation. The bench used tool version `4.4.2`. Run these commands from the repository root, using the device type you read from your own board in place of the example if it differs. [Workstation tool installation](https://docs.mender.io/downloads/workstation-tools)
+
+**Source** [PiCar Artifact builder](../scripts/build_speed_artifact.py)
+
+```bat tab=windows
+wsl python3 scripts/build_speed_artifact.py --device-type qnx-aarch64le --percent 50 --output build/ota/picar-speed-50.mender
+wsl python3 scripts/build_speed_artifact.py --device-type qnx-aarch64le --percent 100 --output build/ota/picar-speed-100.mender
+wsl mender-artifact read build/ota/picar-speed-50.mender
+```
+
+```sh tab=linux
+python3 scripts/build_speed_artifact.py --device-type qnx-aarch64le --percent 50 --output build/ota/picar-speed-50.mender
+python3 scripts/build_speed_artifact.py --device-type qnx-aarch64le --percent 100 --output build/ota/picar-speed-100.mender
+mender-artifact read build/ota/picar-speed-50.mender
+```
+
+Find the compatible device type, payload type `single-file`, name `picar-speed-50` and component version `rootfs-image.picar-speed-limit.version: 50`. The `rootfs-image.` prefix is Mender’s default namespace for software versions. The payload type tells you what gets installed. The builder also includes the destination directory, filename and permissions. `Signature: no signature` is expected for these bench Artifacts.[^4]
+
+### Check what the running application sees
+
+In the **PiCar terminal**, define this function once and run it. Both commands use simulated motor I/O on the actual QNX board and read its real policy file. The wheels stay still. The Python request of 64 matches the later floor test. The C++ command uses 30, its command-line maximum.
+
+**Sources** [Python drive command](../qnx_picar/__main__.py) · [Python motor output](../qnx_picar/motors.py) · [C++ drive command](../native/lab.cpp) · [C++ motor output](../native/control.cpp)
+
+```sh
+cd ~/picar-qnx
+check_drive() {
+    cat /data/picar-x/speed-percent &&
+        python3 -m qnx_picar --hat v4 drive --speed 64 --seconds 0.05 &&
+        ./picar-native drive 30 0.05
+}
+check_drive
+```
+
+| Policy file | Python left / right at 64 | C++ left / right at 30 |
+| --- | --- | --- |
+| `100` | +64% / −64% | +30% / −30% |
+| `50` | +32% / −32% | +15% / −15% |
+
+The opposite signs account for the motors’ mirrored mounting. The controllers scale each wheel’s request, including intermediate values. In the Python code below, the controller loads the percentage on the first nonzero request of a drive session. An explicit stop clears the cached value, so the next drive picks up an update without a process restart or a file read on every control-loop iteration. A malformed policy blocks a new nonzero command. A missing policy defaults to 100 for older installations. That default matters if a product must enforce a reduced limit even after configuration loss.
+
+```python qnx_picar/motors.py
+if self._speed_percent is None:
+    self._speed_percent = read_speed_percent()
+target = tuple(speed * self._speed_percent / 100 for speed in target)
+```
+
+### Install, check and commit the 50% setting
+
+Start here from the original `100` baseline. If your car already has `picar-speed-50` committed and `check_drive` matches the 50 row, go straight to **Prove rollback**. The workstation helper uses the chapter 2 SSH alias, reverse port forwarding and noninteractive `sudo -n` for the client on the Pi. Use an account authorized for that command.
+
+**Source** [Workstation installer and SSH tunnel](../scripts/install_speed_artifact.py)
+
+```bat tab=windows
+python scripts\install_speed_artifact.py picar-qnx build/ota/picar-speed-50.mender
+```
+
+```sh tab=linux
+python3 scripts/install_speed_artifact.py picar-qnx build/ota/picar-speed-50.mender
+```
+
+When Mender reports `Installed, but not committed.`, run `check_drive` in the PiCar terminal. Acceptance requires agreement between the file and both controller outputs in the 50 row. A mismatch calls for `sudo mender-update rollback` and another `check_drive` against the baseline. If all three agree, accept the update on PiCar and inspect the client’s record.
+
+```sh
+sudo mender-update commit
+sudo mender-update show-provides
+```
+
+Look for `artifact_name=picar-speed-50` and `rootfs-image.picar-speed-limit.version=50`. Commit records the operator’s acceptance. The file and its effect were already visible before that decision.
+
+### Prove rollback
+
+With 50 committed, install the 100 Artifact from the workstation. Leave this installation pending.
+
+**Source** [Workstation installer](../scripts/install_speed_artifact.py)
+
+```bat tab=windows
+python scripts\install_speed_artifact.py picar-qnx build/ota/picar-speed-100.mender
+```
+
+```sh tab=linux
+python3 scripts/install_speed_artifact.py picar-qnx build/ota/picar-speed-100.mender
+```
+
+In the PiCar terminal, run each line in order. Before rollback you should see the **100** row. After rollback you should see the **50** row and the previously committed Artifact name. Once an update has been committed, returning to a different policy takes another deployment. Keep both Artifacts for that purpose.
+
+```sh
+check_drive
+sudo mender-update rollback
+check_drive
+sudo mender-update show-provides
+```
+
+The QNX port has a detail worth seeing in the module source. It copies to a temporary file alongside the destination, synchronizes, then renames the temporary file into place and synchronizes again. A reader opening the destination sees the old file or the new one. The module uses a system-wide `sync` on QNX because the QNX utility takes no pathname. This bench exercise tested explicit rollback with power on. Recovery after power loss during each installation step is a separate test.[^5]
+
+### What the physical run established
+
+On the same V4 car, a guarded forward request of 64 produced **32% commanded duty for 1.00 s** with the 50 policy. After the temporary OTA restored full range, the same request produced **64% commanded duty for 0.35 s**. The left floor sensor crossed its cliff threshold and the controller zeroed both outputs. We then rolled the pending update back to 50. The update doubled the commanded duty. A wheel encoder or a timed course with distance markers would be needed to establish a ground-speed ratio. The two runs had different durations, and the forward sonar measured clearance to an object.
+
+### What would change for a fleet?
+
+- **Release authenticity.** SSH protects this connection. The bench Artifacts are unsigned. To verify who authorized a release independently of transport, sign it with a protected private key and configure the device with the trusted public verification key. A useful acceptance test is to show the device rejecting an unsigned or incorrectly signed Artifact.[^6]
+- **Targeting and rollout.** `qnx-aarch64le` matches a broad device type. For several robot models, declare a PiCar-specific compatibility requirement and a version of the controller that understands this policy. In managed mode devices poll a Mender server for assigned deployments. Start with a small group, collect health results, then decide whether to expand.[^7]
+- **Recovery scope.** The QNX port used here ships single-file and directory modules. Updating the operating system through two bootable partitions (A/B) would also need image and bootloader integration. The backup demonstrated here restores one application file.
+
+[^1]: [QNX announcement of Northern.tech’s port](https://qnx.software/en/blog/2026/northern-tech-contributes-to-qnx-open-source) · [Mender’s QNX Raspberry Pi 5 integration notes and limitations](https://hub.mender.io/t/raspberry-pi-5-qnx-8-qsti-preview/8279)
+[^2]: [Mender standalone deployment](https://docs.mender.io/artifact-creation/standalone-deployment)
+[^3]: [QNX Mender client setup on Raspberry Pi 5](https://qnx.github.io/codelabs/mender-installation-and-setup-rpi5/index.html)
+[^4]: [Mender Artifact compatibility](https://docs.mender.io/overview/artifact) · [Mender component software versioning](https://docs.mender.io/artifact-creation/software-versioning)
+[^5]: [Mender 5.2.0 single-file Update Module source](https://github.com/mendersoftware/mender/blob/5.2.0/support/modules/single-file)
+[^6]: [Mender Artifact signing and on-device verification](https://docs.mender.io/artifact-creation/sign-and-verify)
+[^7]: [Mender managed deployments and phased rollouts](https://docs.mender.io/overview/deployment)

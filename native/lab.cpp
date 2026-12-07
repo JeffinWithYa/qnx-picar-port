@@ -372,13 +372,14 @@ int run(const Options& options)
         const auto duty = number(options.arguments[1], -30, 30);
         const auto seconds = number(options.arguments[2], 0.05, 0.75);
         car.servo(Servo::steering, 0);
-        car.drive(duty, 0);
+        const auto applied = car.drive(duty, 0);
         const auto limit = Clock::now() + std::chrono::duration<double>(seconds);
         while (!interrupted && Clock::now() < limit) {
             std::this_thread::sleep_for(5ms);
         }
         car.stop();
-        std::cout << "drive pulse complete, zero duty requested\n";
+        std::cout << "requested=" << duty << "% left=" << applied[0] << "% right="
+                  << applied[1] << "%; drive pulse complete, zero duty requested\n";
     } else if (command == "stop") {
         require_args(options, 1);
         car.drive(0, 0);

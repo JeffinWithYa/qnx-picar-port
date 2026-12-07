@@ -39,6 +39,7 @@ TOPICS = {
     "12": ("Capstone", "Trace a complete drive"),
     "13": ("Agent missions", "Run llama.cpp on QNX"),
     "14": ("Agent missions", "Coordinate over ROS 2"),
+    "15": ("Deployment", "OTA updates with Mender"),
 }
 MARKDOWN = MarkdownIt("commonmark").enable("table")
 PLATFORM_SHELLS = {

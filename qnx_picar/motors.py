@@ -1,9 +1,25 @@
 """Drive the V4 GPIO/PWM and V5 dual-PWM Robot HAT motor interfaces."""
 
 from dataclasses import dataclass
+from pathlib import Path
+import re
 from time import sleep
 
 from .hat import PWM_PERIOD, bounded
+
+
+SPEED_FILE = Path("/data/picar-x/speed-percent")
+
+
+def read_speed_percent():
+    try:
+        with SPEED_FILE.open("rb") as stream:
+            value = stream.read(8)
+    except FileNotFoundError:
+        return 100
+    if not re.fullmatch(rb"[0-9]{1,3}(?:\r?\n)?", value) or int(value) > 100:
+        raise ValueError(f"invalid motor speed limit in {SPEED_FILE} (expected 0..100)")
+    return int(value)
 
 
 @dataclass(frozen=True)
@@ -26,6 +42,7 @@ class Motors:
         self.commanded = (0.0, 0.0)
         self._armed = False
         self._faulted = False
+        self._speed_percent = None
         self._pins = []
 
     def _require_profile(self):
@@ -71,6 +88,10 @@ class Motors:
             self._require_profile()
             if self._faulted:
                 raise OSError("motor controller faulted. Stop and check the bus before retrying.")
+            if any(target):
+                if self._speed_percent is None:
+                    self._speed_percent = read_speed_percent()
+                target = tuple(speed * self._speed_percent / 100 for speed in target)
             try:
                 if not self._armed:
                     self._arm()
@@ -91,6 +112,7 @@ class Motors:
 
     def stop(self, *, force=False):
         with self.hat.bus.lock:
+            self._speed_percent = None
             if self._armed or force:
                 self._require_profile()
                 self._zero()

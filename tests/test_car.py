@@ -23,6 +23,10 @@ class CarTests(unittest.TestCase):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
         self.config = Path(temp.name) / "picar-x.conf"
+        self.speed_file = Path(temp.name) / "speed-percent"
+        speed_path = patch("qnx_picar.motors.SPEED_FILE", self.speed_file)
+        speed_path.start()
+        self.addCleanup(speed_path.stop)
         self.bus = SimBus(address=0x15)
 
     def car(self, revision="v5"):
@@ -113,6 +117,39 @@ class CarTests(unittest.TestCase):
                              ["2c0000", "2d0000", "2e0000", "2f0000"])
             with self.assertRaisesRegex(OSError, "faulted"):
                 car.forward(30)
+
+    def test_speed_update_and_restore_on_same_controller(self):
+        for revision in ("v4", "v5"):
+            with self.subTest(revision=revision), self.car(revision) as car:
+                self.speed_file.write_bytes(b"100\n")
+                car.forward(100)
+                self.assertEqual(car.motors.commanded, (100, -100))
+                car.stop()
+                self.speed_file.write_bytes(b"50\r\n")
+                car.backward(100)
+                self.assertEqual(car.motors.commanded, (-50, 50))
+                self.assertIn("2c07ff" if revision == "v4" else "2e07ff",
+                              last_pwm_writes(self.bus, 4))
+                car.set_dir_servo_angle(20)
+                car.forward(100)
+                self.assertEqual(car.motors.commanded, (50, -40))
+                car.stop()
+                self.speed_file.write_bytes(b"0\n")
+                car.set_motor_speed(1, 100)
+                self.assertEqual(car.motors.commanded, (0, 0))
+                car.stop()
+                self.speed_file.write_bytes(b"100\n")
+                car.set_motor_speed(1, 100)
+                self.assertEqual(car.motors.commanded, (100, 0))
+
+    def test_invalid_speed_file_blocks_drive_and_allows_stop(self):
+        with self.car("v4") as car:
+            for value in (b"", b"-1", b"101", b"50\n100", b"50\x00", b"5.0"):
+                self.speed_file.write_bytes(value)
+                with self.assertRaisesRegex(ValueError, "speed limit"):
+                    car.forward(100)
+                car.stop(force=True)
+                self.assertEqual(last_pwm_writes(self.bus, 2), ["2d0000", "2c0000"])
 
     def test_existing_config_keys_survive_changes(self):
         self.config.write_text("# original\npicarx_dir_servo = 5\nline_reference = [800, 800, 800]\n",

@@ -73,11 +73,12 @@ def drive(car, args):
     car.set_dir_servo_angle(args.steer)
     try:
         car.drive(args.speed)
-        print(f"Motor command {args.speed:+g}% for {args.seconds:g} s", flush=True)
+        applied = car.motors.commanded
         sleep(args.seconds)
     finally:
         car.stop()
-        print("Motor outputs zeroed", flush=True)
+    print(f"Requested {args.speed:+g}% for {args.seconds:g} s, "
+          f"applied left={applied[0]:+g}% right={applied[1]:+g}%, motors stopped")
 
 
 def play(car, args):

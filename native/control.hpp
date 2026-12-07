@@ -39,7 +39,8 @@ unsigned servo_ticks(double degrees);
 
 class Car {
 public:
-    Car(Io& io, Revision revision, Settings settings = {}, unsigned address = 0x14);
+    Car(Io& io, Revision revision, Settings settings = {}, unsigned address = 0x14,
+        std::string speed_file = "/data/picar-x/speed-percent");
     ~Car();
     Car(const Car&) = delete;
     Car& operator=(const Car&) = delete;
@@ -49,7 +50,7 @@ public:
     double battery();
     std::optional<double> range_cm();
     void servo(Servo axis, double degrees);
-    void drive(double speed, double steering);
+    std::array<double, 2> drive(double speed, double steering);
     void stop();
 
 private:
@@ -61,6 +62,8 @@ private:
     Revision revision_;
     Settings settings_;
     unsigned address_;
+    std::string speed_file_;
+    std::optional<unsigned> speed_percent_;
     std::array<unsigned, 4> frequencies_{};
     std::array<double, 2> previous_{};
     bool armed_ = false;

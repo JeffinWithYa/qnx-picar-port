@@ -22,6 +22,7 @@ WALKTHROUGHS = (
     ("Write a QNX camera driver", "native/ov5647_camera.cpp", "DCMD_I2C_SENDRECV"),
     ("Run llama.cpp on QNX", "native/perception.cpp", "column_sum += x"),
     ("Coordinate over ROS 2", "ros2/qnx_robot_mission/src/mission_peer.cpp", "durability_volatile()"),
+    ("OTA updates with Mender", "qnx_picar/motors.py", "read_speed_percent()"),
 )
 
 
@@ -33,13 +34,13 @@ def desktop(browser, url):
         errors = []
         page.on("pageerror", lambda error: errors.append(str(error)))
         page.goto(url)
-        expect(page.locator("[data-lesson]")).to_have_count(16)
+        expect(page.locator("[data-lesson]")).to_have_count(17)
         expect(page.locator("h1")).to_have_text("Build and control PiCar-X with C++ on QNX")
         expect(page.get_by_role("link", name="GitHub repository", exact=True)).to_have_attribute(
             "href", REPOSITORY)
         page.get_by_role("link", name="Start codelab").click()
         expect(page.get_by_role("heading", name="Flash QNX on the Raspberry Pi")).to_be_visible()
-        expect(page.locator("#progress-label")).to_have_text("1 of 16 complete")
+        expect(page.locator("#progress-label")).to_have_text("1 of 17 complete")
         page.get_by_role("button", name="Next lesson").click()
         expect(page.get_by_role("heading", name="Connect and deploy a first C++ executable")).to_be_visible()
         copy = page.get_by_role("button", name="Copy ssh config block")
@@ -64,13 +65,14 @@ def desktop(browser, url):
         assert clipboard == panel.locator("code").text_content()
         expect(page.get_by_role("tab", name="Linux", selected=True)).to_have_count(2)
         page.reload()
-        expect(page.locator("#progress-label")).to_have_text("2 of 16 complete")
+        expect(page.locator("#progress-label")).to_have_text("2 of 17 complete")
         expect(windows).to_have_attribute("aria-selected", "true")
         for lesson, script in (
             ("Build and deploy", "scripts/bundle.py"),
             ("Camera and QNX pulses", "scripts/configure_ov5647.py"),
             ("Run llama.cpp on QNX", "lab/agent_mission.py"),
             ("Coordinate over ROS 2", "lab/pidog_survey.py"),
+            ("OTA updates with Mender", "scripts/build_speed_artifact.py"),
         ):
             page.get_by_role("link", name=lesson, exact=True).click()
             sources = page.locator("[data-lesson]:visible .command-sources")
@@ -137,8 +139,17 @@ def mobile(browser, url):
         expect(page.get_by_role("heading", name="Give the PiCar a local LLM mission")).to_be_visible()
         page.get_by_role("button", name="Next lesson").click()
         expect(page.get_by_role("heading", name="Coordinate PiCar and PiDog over ROS 2")).to_be_visible()
+        page.get_by_role("button", name="Next lesson").click()
+        expect(page.get_by_role("heading", name="Update PiCar motor duty over the air with Mender")).to_be_visible()
+        lesson = page.locator("[data-lesson]:visible")
+        expect(lesson.locator(".learning-outcomes li")).to_have_count(3)
+        build = lesson.locator(".platform-code").first
+        expect(build.get_by_role("tabpanel", name="Linux")).to_contain_text("python3 scripts/build_speed_artifact.py")
+        build.get_by_role("tab", name="Windows").tap()
+        expect(build.get_by_role("tabpanel", name="Windows")).to_contain_text("wsl python3")
+        assert page.evaluate("document.documentElement.scrollWidth === window.innerWidth")
         page.get_by_role("button", name="Finish codelab").click()
-        expect(page.locator("#finish-notice")).to_have_text("Capstone completed. 11 lessons remain.")
+        expect(page.locator("#finish-notice")).to_have_text("Final lesson completed. 11 lessons remain.")
     finally:
         page.close()
 

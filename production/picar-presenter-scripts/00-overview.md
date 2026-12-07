@@ -5,6 +5,7 @@
 > - Deploy a C++ program to PiCar-X.
 > - Explain how QNX connects the program to the robot’s sensors and motors.
 > - Verify that PiCar and PiDog complete a shared mission.
+> - Deliver a motor configuration update to PiCar and verify rollback.
 
 [All PiCar presenter scripts](../picar-presenter-script.md)
 

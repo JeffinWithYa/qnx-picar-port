@@ -4,9 +4,13 @@
 #include <array>
 #include <cassert>
 #include <cmath>
+#include <cstdio>
+#include <cstdlib>
+#include <fstream>
 #include <stdexcept>
 #include <utility>
 #include <vector>
+#include <unistd.h>
 
 using namespace picar;
 using namespace std::chrono_literals;
@@ -94,6 +98,44 @@ void guards()
     sample.range_cm.reset();
     assert(decide(sample, settings, true, 25, now).stop == Stop::no_echo);
 }
+
+void speed_update(Revision revision)
+{
+    char path[] = "/tmp/picar-speed-XXXXXX";
+    const int fd = mkstemp(path);
+    assert(fd != -1);
+    close(fd);
+    assert(std::remove(path) == 0);
+    TraceBus io;
+    Car car(io, revision, {}, 0x14, path);
+    assert(car.drive(100, 0)[0] == 100);
+    car.stop();
+    std::ofstream(path) << "50\r\n";
+    const auto applied = car.drive(100, 20);
+    assert(applied[0] == 50 && applied[1] == -40);
+    assert(car.drive(-30, 0)[0] == -15);
+    const unsigned active = revision == Revision::v4 ? 0x2c : 0x2e;
+    assert((io.writes.back() == std::array<unsigned, 3>{active, 0x02, 0x66}));
+    car.stop();
+    std::ofstream(path) << "0";
+    assert(car.drive(100, 0)[0] == 0);
+    car.stop();
+    for (const char* bad : {"", "-1", "101", "5.0", "50\n100", "bad"}) {
+        std::ofstream(path) << bad;
+        const auto before = io.writes.size();
+        try {
+            car.drive(100, 0);
+            assert(false);
+        } catch (const std::runtime_error&) {
+            assert(io.writes.size() == before);
+        }
+        car.drive(0, 0);
+        car.stop();
+    }
+    std::ofstream(path) << "100\n";
+    assert(car.drive(100, 0)[0] == 100);
+    assert(std::remove(path) == 0);
+}
 } // namespace
 
 int main()
@@ -101,5 +143,7 @@ int main()
     battery_and_servo();
     v4_output();
     v5_output();
+    speed_update(Revision::v4);
+    speed_update(Revision::v5);
     guards();
 }

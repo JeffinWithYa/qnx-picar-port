@@ -112,7 +112,7 @@ next.addEventListener("click", () => {
   }
   const remaining = lessons.length - completed.size;
   finishNotice.textContent = remaining
-    ? "Capstone completed. " + remaining + (remaining === 1 ? " lesson remains." : " lessons remain.")
+    ? "Final lesson completed. " + remaining + (remaining === 1 ? " lesson remains." : " lessons remain.")
     : "Codelab completed. All " + lessons.length + " lessons are marked complete.";
   finishNotice.hidden = false;
   finishNotice.scrollIntoView({ block: "nearest" });

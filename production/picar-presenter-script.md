@@ -20,6 +20,7 @@ Read the **Say** passages aloud. **On screen** gives you the page, code and demo
 - [12. Trace a complete drive](picar-presenter-scripts/12-trace-complete-drive.md)
 - [13. Give the PiCar a local LLM mission](picar-presenter-scripts/13-run-local-llm-mission.md)
 - [14. Coordinate PiCar and PiDog over ROS 2](picar-presenter-scripts/14-coordinate-over-ros2.md)
+- [15. Update PiCar motor duty over the air with Mender](picar-presenter-scripts/15-mender-ota.md)
 
 ## Course references for recording
 

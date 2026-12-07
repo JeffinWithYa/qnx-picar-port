@@ -2,12 +2,14 @@
 #include "control.hpp"
 
 #include <algorithm>
+#include <cerrno>
 #include <cmath>
 #include <exception>
 #include <fstream>
 #include <sstream>
 #include <stdexcept>
 #include <thread>
+#include <utility>
 
 namespace picar {
 namespace {
@@ -15,6 +17,32 @@ constexpr unsigned period = 4095;
 constexpr unsigned pwm_clock = 72'000'000;
 constexpr std::array<unsigned, 2> v4_pwm{13, 12};
 constexpr std::array<unsigned, 2> v4_direction{23, 24};
+
+unsigned read_speed_percent(const std::string& path)
+{
+    std::ifstream file(path, std::ios::binary);
+    if (!file) {
+        if (errno == ENOENT) {
+            return 100;  // Existing installations run at their original duty.
+        }
+        throw std::runtime_error("cannot read motor speed limit " + path);
+    }
+    char bytes[8];
+    file.read(bytes, sizeof bytes);
+    std::string value(bytes, static_cast<std::size_t>(file.gcount()));
+    if (!value.empty() && value.back() == '\n') {
+        value.pop_back();
+        if (!value.empty() && value.back() == '\r') {
+            value.pop_back();
+        }
+    }
+    if (!file.eof() || file.bad() || value.empty() || value.size() > 3
+        || value.find_first_not_of("0123456789") != std::string::npos
+        || std::stoul(value) > 100) {
+        throw std::runtime_error("invalid motor speed limit in " + path + " (expected 0..100)");
+    }
+    return static_cast<unsigned>(std::stoul(value));
+}
 
 double limit(double value, double low, double high)
 {
@@ -101,8 +129,9 @@ unsigned servo_ticks(double degrees)
     return static_cast<unsigned>(pulse_us * period / 20'000);
 }
 
-Car::Car(Io& io, Revision revision, Settings settings, unsigned address)
-    : io_(io), revision_(revision), settings_(settings), address_(address)
+Car::Car(Io& io, Revision revision, Settings settings, unsigned address, std::string speed_file)
+    : io_(io), revision_(revision), settings_(settings), address_(address),
+      speed_file_(std::move(speed_file))
 {
     if (address < 0x14 || address > 0x16) {
         throw std::invalid_argument("Robot HAT address must be 0x14, 0x15 or 0x16");
@@ -188,6 +217,7 @@ void Car::servo(Servo axis, double degrees)
 
 void Car::stop()
 {
+    speed_percent_.reset();
     if (!armed_) {
         return;
     }
@@ -209,10 +239,16 @@ void Car::stop()
     armed_ = false;
 }
 
-void Car::drive(double speed, double steering)
+std::array<double, 2> Car::drive(double speed, double steering)
 {
     speed = limit(speed, -100, 100);
     steering = limit(steering, -30, 30);
+    // Read once per motion session, outside the timed feedback iterations.
+    auto percent = speed_percent_;
+    if (speed != 0 && !percent) {
+        percent = read_speed_percent(speed_file_);
+    }
+    speed *= percent.value_or(100) / 100.0;
     const double inner = 1 - std::abs(steering) / 100;
     const std::array<double, 2> target{
         speed * (steering < 0 ? inner : 1) * settings_.motor_polarity[0],
@@ -243,6 +279,8 @@ void Car::drive(double speed, double steering)
             }
         }
         previous_ = target;
+        speed_percent_ = percent;
+        return target;
     } catch (...) {
         try {
             stop();
