@@ -1093,6 +1093,7 @@ Read the two terminal logs together. PiCar should report `intent=APPROACH_AND_LO
 > ### Learning outcomes
 >
 > - Package one motor setting for a compatible QNX target and trace how the Pi downloads it.
+> - Enroll a release public key and show that the Pi accepts a trusted signature and rejects unsigned and differently signed copies of the same update.
 > - Use the same drive request before and after installation to check the new setting before committing it.
 > - Roll back a pending update and verify both the restored file and the controller’s behavior.
 
@@ -1106,7 +1107,7 @@ Northern.tech contributed the Mender client port to QNX. We used the packaged cl
 | --- | --- |
 | Workstation | The builder puts the setting and its installation instructions in a Mender **Artifact**, a versioned update package. The installer serves that one file on the workstation’s loopback address, reachable locally. |
 | Workstation → PiCar | The installer opens an authenticated Secure Shell (SSH) connection, sets up reverse port forwarding and starts `mender-update install` on the Pi. The forwarding gives the Pi a local port through which it can reach the workstation’s file server. |
-| PiCar → workstation | The **client on the Pi** requests the Artifact through that tunnel. A successful HTTP download shows that bytes arrived. Mender checks device compatibility and payload checksums, then invokes the installed `single-file` **Update Module**, the program that knows how to apply this payload. |
+| PiCar → workstation | The **client on the Pi** requests the Artifact through that tunnel. With the release key enrolled, Mender verifies the signature, device compatibility and file checksums before the installed `single-file` **Update Module** replaces the policy. This module is the program that knows how to apply the payload. |
 | PiCar | The module backs up the existing file and replaces it. The new value is available while the update is still pending. The operator tests the application and chooses `commit` or `rollback`. |
 
 ### Prepare the QNX target
@@ -1152,7 +1153,50 @@ python3 scripts/build_speed_artifact.py --device-type qnx-aarch64le --percent 10
 mender-artifact read build/ota/picar-speed-50.mender
 ```
 
-Find the compatible device type, payload type `single-file`, name `picar-speed-50` and component version `rootfs-image.picar-speed-limit.version: 50`. The `rootfs-image.` prefix is Mender’s default namespace for software versions. The payload type tells you what gets installed. The builder also includes the destination directory, filename and permissions. `Signature: no signature` is expected for these bench Artifacts.[^4]
+Find the compatible device type, payload type `single-file`, name `picar-speed-50` and component version `rootfs-image.picar-speed-limit.version: 50`. The `rootfs-image.` prefix is Mender’s default namespace for software versions. The builder includes the destination directory, filename and permissions. Keep these unsigned build outputs. One will be the control in the signature test.[^4]
+
+### Sign the release and enroll the public key
+
+A **release signature** lets PiCar check that an update was signed by someone holding a key it trusts. The **private key** signs a manifest, a list of cryptographic fingerprints of the Artifact’s version, header and data files. Mender checks the signature in `manifest.sig` using the **public key** already on the Pi, then checks the files against the signed fingerprints. SSH authenticates the endpoints and encrypts the network transfer.[^6]
+
+![Release signing on the workstation and verification on the QNX PiCar. Enroll the public key once, deliver each signed Artifact, and verify its manifest and files before the motor policy can be installed.](../production/diagrams/picar-mender-release-signing.svg)
+
+From the repository root, run the lab signing helper with OpenSSL and `mender-artifact` available in Linux or WSL. On first use it creates a P-256 elliptic-curve signing key at `~/.local/share/picar-mender/release-v1.pem` in the Linux home directory. Later runs reuse that key. It produces signed 50 and 100 Artifacts and a third 100 copy signed by a disposable, untrusted key. The helper validates each signed file with its corresponding public key. The third file is therefore a valid release from a *different* signer. Keep the private release key on the signing workstation, outside the repository. Back it up securely if you want to reproduce releases for this Pi.
+
+**Sources** [Lab signing helper](../scripts/sign_speed_artifacts.sh) · [Mender Artifact format and signature](https://github.com/mendersoftware/mender-artifact/blob/master/Documentation/artifact-format-v3.md#manifestsig)
+
+```bat tab=windows
+wsl bash scripts/sign_speed_artifacts.sh
+```
+
+```sh tab=linux
+bash scripts/sign_speed_artifacts.sh
+```
+
+Inside the helper, `tool` is the official `mender-artifact` utility. The first line signs an existing Artifact with the private key. The second uses the corresponding public key to verify the signed output on the workstation.
+
+```bash scripts/sign_speed_artifacts.sh
+"$tool" sign -k "$private" -o "$base-signed.mender" "$base.mender"
+"$tool" validate -k "$scratch/release.pub" "$base-signed.mender"
+```
+
+The helper’s last line prints a 64-character SHA-256 fingerprint of the exported **public key file**. Copy that value from the signing workstation. Using the known PiCar SSH host from chapter 2, transfer just the public key and start the enrollment helper. Paste the fingerprint when prompted. This is where the administrator chooses the trusted signer, before any candidate update arrives.
+
+**Source** [QNX release-key enrollment helper](../scripts/provision_release_key.py)
+
+```bat tab=windows
+scp -O build/ota/picar-release-public.pem picar-qnx:picar-release-public.pem
+set /p "RELEASE_SHA256=Paste the signing workstation public PEM fingerprint: "
+ssh picar-qnx "sudo -n python3 - picar-release-public.pem %RELEASE_SHA256%" < scripts\provision_release_key.py
+```
+
+```sh tab=linux
+scp -O build/ota/picar-release-public.pem picar-qnx:picar-release-public.pem
+read -r -p "Paste the signing workstation public PEM fingerprint: " release_sha256
+ssh picar-qnx "sudo -n python3 - picar-release-public.pem $release_sha256" < scripts/provision_release_key.py
+```
+
+The helper checks the fingerprint before enrollment, installs the public key under `/var/lib/mender`, and sets `ArtifactVerifyKey` in the persistent `/var/lib/mender/mender.conf`. PEM is the text file format used for the key. The helper preserves other settings and stops if a different trust configuration already exists. On this QNX image the directory resides on `/data`. Each standalone invocation of `mender-update` reads the configuration. If the car already has an established signer, use its authorized key or plan a key rotation before this exercise.
 
 ### Check what the running application sees
 
@@ -1185,16 +1229,16 @@ target = tuple(speed * self._speed_percent / 100 for speed in target)
 
 ### Install, check and commit the 50% setting
 
-Start here from the original `100` baseline. If your car already has `picar-speed-50` committed and `check_drive` matches the 50 row, go straight to **Prove rollback**. The workstation helper uses the chapter 2 SSH alias, reverse port forwarding and noninteractive `sudo -n` for the client on the Pi. Use an account authorized for that command.
+Install the **signed** 50% release as the known starting point. You can do this on the original full-range car or on a car with an earlier unsigned 50% policy. Signing preserves the Artifact name, so `show-provides` alone cannot tell these builds apart. The workstation helper uses the chapter 2 SSH alias, reverse port forwarding and noninteractive `sudo -n` for the client on the Pi. Use an account authorized for that command.
 
 **Source** [Workstation installer and SSH tunnel](../scripts/install_speed_artifact.py)
 
 ```bat tab=windows
-python scripts\install_speed_artifact.py picar-qnx build/ota/picar-speed-50.mender
+python scripts\install_speed_artifact.py picar-qnx build/ota/picar-speed-50-signed.mender
 ```
 
 ```sh tab=linux
-python3 scripts/install_speed_artifact.py picar-qnx build/ota/picar-speed-50.mender
+python3 scripts/install_speed_artifact.py picar-qnx build/ota/picar-speed-50-signed.mender
 ```
 
 When Mender reports `Installed, but not committed.`, run `check_drive` in the PiCar terminal. Acceptance requires agreement between the file and both controller outputs in the 50 row. A mismatch calls for `sudo mender-update rollback` and another `check_drive` against the baseline. If all three agree, accept the update on PiCar and inspect the client’s record.
@@ -1206,18 +1250,42 @@ sudo mender-update show-provides
 
 Look for `artifact_name=picar-speed-50` and `rootfs-image.picar-speed-limit.version=50`. Commit records the operator’s acceptance. The file and its effect were already visible before that decision.
 
-### Prove rollback
+### Test which releases the Pi accepts
 
-With 50 committed, install the 100 Artifact from the workstation. Leave this installation pending.
+The next three attempts use the same `picar-speed-100` package contents, compatible device type and SSH tunnel. Only the signature changes. The starting policy is 50. Run the **unsigned** command first and run `check_drive` and `sudo mender-update show-provides` in the PiCar terminal. Repeat that check after the **other signer** command. Both installer commands should exit unsuccessfully. Match the Pi’s signature error with the table below. A connection error would leave the signature test inconclusive.
 
 **Source** [Workstation installer](../scripts/install_speed_artifact.py)
 
 ```bat tab=windows
 python scripts\install_speed_artifact.py picar-qnx build/ota/picar-speed-100.mender
+python scripts\install_speed_artifact.py picar-qnx build/ota/picar-speed-100-other-signer.mender
 ```
 
 ```sh tab=linux
 python3 scripts/install_speed_artifact.py picar-qnx build/ota/picar-speed-100.mender
+python3 scripts/install_speed_artifact.py picar-qnx build/ota/picar-speed-100-other-signer.mender
+```
+
+| 100% candidate | What the actual QNX 5.2.0 client reported | Policy file | Python duty at 64 / C++ duty at 30, magnitudes |
+| --- | --- | ---: | ---: |
+| Unsigned | `expecting signed artifact, but no signature file found` | 50 | 32% / 15% |
+| Signed by the other key | `Wrong manifest signature or wrong key` | 50 | 32% / 15% |
+| Signed by the enrolled key (next step) | `Installed, but not committed.` | 100 | 64% / 30% |
+
+The workstation logged an HTTP 200 response in all three cases. That confirms it served the request. The verdict came from the QNX client. Through both rejections and the pending successful install, `show-provides` still named the committed `picar-speed-50`. Reading the file and running the controllers distinguished a rejected update from an installed update awaiting commit.
+
+### Prove rollback
+
+With 50 committed, send the **trusted signed** 100 Artifact from the workstation to complete the comparison. Leave this installation pending.
+
+**Source** [Workstation installer](../scripts/install_speed_artifact.py)
+
+```bat tab=windows
+python scripts\install_speed_artifact.py picar-qnx build/ota/picar-speed-100-signed.mender
+```
+
+```sh tab=linux
+python3 scripts/install_speed_artifact.py picar-qnx build/ota/picar-speed-100-signed.mender
 ```
 
 In the PiCar terminal, run each line in order. Before rollback you should see the **100** row. After rollback you should see the **50** row and the previously committed Artifact name. Once an update has been committed, returning to a different policy takes another deployment. Keep both Artifacts for that purpose.
@@ -1237,7 +1305,7 @@ On the same V4 car, a guarded forward request of 64 produced **32% commanded dut
 
 ### What would change for a fleet?
 
-- **Release authenticity.** SSH protects this connection. The bench Artifacts are unsigned. To verify who authorized a release independently of transport, sign it with a protected private key and configure the device with the trusted public verification key. A useful acceptance test is to show the device rejecting an unsigned or incorrectly signed Artifact.[^6]
+- **Signing authority and version policy.** The lab signer is a file protected by Linux permissions. For a fleet, restrict access to a signing service or hardware-backed key and plan how devices will trust a replacement key. A valid signature still works on a previously signed release. A minimum accepted version or an explicit downgrade policy is a separate control.
 - **Targeting and rollout.** `qnx-aarch64le` matches a broad device type. For several robot models, declare a PiCar-specific compatibility requirement and a version of the controller that understands this policy. In managed mode devices poll a Mender server for assigned deployments. Start with a small group, collect health results, then decide whether to expand.[^7]
 - **Recovery scope.** The QNX port used here ships single-file and directory modules. Updating the operating system through two bootable partitions (A/B) would also need image and bootloader integration. The backup demonstrated here restores one application file.
 

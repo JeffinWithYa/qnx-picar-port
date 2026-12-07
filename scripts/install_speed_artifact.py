@@ -46,4 +46,8 @@ if __name__ == "__main__":
     parser.add_argument("--remote-port", type=int, default=18784)
     parser.add_argument("-o", dest="options", action="append", default=[], help="SSH option")
     args = parser.parse_args()
-    install(args.target, args.artifact, args.remote_port, args.options)
+    try:
+        install(args.target, args.artifact, args.remote_port, args.options)
+    except subprocess.CalledProcessError as exc:
+        # SSH already printed the target client's verdict (including a rejected signature).
+        raise SystemExit(exc.returncode)

@@ -144,7 +144,11 @@ def mobile(browser, url):
         page.get_by_role("button", name="Next lesson").click()
         expect(page.get_by_role("heading", name="Update PiCar motor duty over the air with Mender")).to_be_visible()
         lesson = page.locator("[data-lesson]:visible")
-        expect(lesson.locator(".learning-outcomes li")).to_have_count(3)
+        expect(lesson.locator(".learning-outcomes li")).to_have_count(4)
+        diagram = lesson.get_by_role("img", name="Release signing on the workstation", exact=False)
+        expect(diagram).to_be_visible()
+        assert diagram.evaluate("image => image.complete && image.naturalWidth > 0")
+        expect(lesson.get_by_role("cell", name="Wrong manifest signature or wrong key")).to_be_visible()
         build = lesson.locator(".platform-code").first
         expect(build.get_by_role("tabpanel", name="Linux")).to_contain_text("python3 scripts/build_speed_artifact.py")
         windows = build.get_by_role("tab", name="Windows")
