@@ -4,7 +4,9 @@ import argparse
 import json
 import math
 from pathlib import Path
+import re
 import signal
+import statistics
 import subprocess
 import sys
 import tempfile
@@ -74,16 +76,32 @@ def observe(args, frame):
     return json.loads(result.stdout)
 
 
-def control(args, *command):
+def control_command(args, *command):
     prefix = [str(args.controller)]
     if args.hardware:
-        prefix.extend(("--hardware", "--arm", "--hat", args.hat, "--config", str(args.config)))
+        prefix.extend(("--hardware", "--arm", "--hat", args.hat))
+        if args.config is not None:
+            prefix.extend(("--config", str(args.config)))
     else:
         prefix.extend(("--scenario", args.scenario))
-    with subprocess.Popen([*prefix, *map(str, command)], stdout=subprocess.PIPE,
+    return [*prefix, *map(str, command)]
+
+
+def control(args, *command, check_running=None, timeout=8):
+    with subprocess.Popen(control_command(args, *command), stdout=subprocess.PIPE,
                           stderr=subprocess.PIPE, text=True) as process:
         try:
-            output, errors = process.communicate(timeout=8)
+            deadline = time.monotonic() + timeout
+            while True:
+                if check_running:
+                    check_running()
+                remaining = deadline - time.monotonic()
+                try:
+                    output, errors = process.communicate(timeout=min(.1, remaining) if check_running else remaining)
+                    break
+                except subprocess.TimeoutExpired:
+                    if time.monotonic() >= deadline:
+                        raise
         except BaseException:
             process.terminate()
             try:
@@ -96,6 +114,17 @@ def control(args, *command):
             raise OSError(errors.strip() or f"controller exited with code {process.returncode}")
     print(output.strip(), flush=True)
     return output.strip()
+
+
+def confirmed_range(args):
+    readings = []
+    for _ in range(3):
+        match = re.fullmatch(r"range_cm=(\d+(?:\.\d+)?)", control(args, "sonar"))
+        if not match:
+            raise ValueError("missing ultrasonic echo")
+        readings.append(float(match[1]))
+        time.sleep(.04)
+    return statistics.median(readings)
 
 
 def mission(args, frame):

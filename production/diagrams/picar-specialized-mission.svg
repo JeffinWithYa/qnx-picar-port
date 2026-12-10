@@ -1,0 +1,25 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="680" height="436" viewBox="0 0 680 436" role="img" aria-labelledby="title desc">
+  <title id="title">From a spoken task to a sequence of tool calls</title>
+  <desc id="desc">On PiCar, Whisper transcribes the microphone and Qwen interprets camera images. The local agent presents eligible functions and sends their results back for another decision. Travel uses a QNX feedback loop. The optional PiDog station acknowledges a head survey.</desc>
+  <defs>
+    <style>text{font-family:'Segoe UI',Arial,sans-serif;fill:#eef7f5}.head{font-size:20px;font-weight:650}.body{font-size:16px;fill:#d0e3e1}.box{fill:#173139;stroke:#4f7477}.link{fill:none;stroke:#86dfc8;stroke-width:2.5;marker-end:url(#arrow)}</style>
+    <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M0 0 10 5 0 10z" fill="#86dfc8"/></marker>
+  </defs>
+  <rect width="680" height="436" rx="14" fill="#102129"/>
+  <rect x="18" y="16" width="310" height="80" rx="8" class="box"/>
+  <text x="33" y="46" class="head">Spoken task</text><text x="33" y="72" class="body">Whisper → Qwen → goal and conditions</text>
+  <rect x="350" y="16" width="312" height="80" rx="8" class="box"/>
+  <text x="365" y="46" class="head">Checkpoint evidence</text><text x="365" y="72" class="body">Photo + subject · sonar for distance</text>
+  <path d="M172 97v24h82v16 M505 97v24h-82v16" class="link"/>
+  <rect x="133" y="141" width="414" height="77" rx="8" class="box"/>
+  <text x="151" y="173" class="head">Qwen chooses an available function</text><text x="151" y="198" class="body">Task + observation + previous tool results</text>
+  <path d="M300 218v40" class="link"/>
+  <rect x="133" y="262" width="414" height="61" rx="8" class="box"/>
+  <text x="151" y="299" class="head">Python validates and runs the call</text>
+  <path d="M548 291h54V179h-51" class="link"/><text x="608" y="240" class="body">result</text>
+  <path d="M239 324v17h-70v17 M443 324v17h67v17" class="link"/>
+  <rect x="18" y="361" width="310" height="62" rx="8" class="box"/>
+  <text x="32" y="386" class="head">PiCar tape controller</text><text x="32" y="410" class="body">100 ms ticks · floor and sonar</text>
+  <rect x="350" y="361" width="312" height="62" rx="8" class="box"/>
+  <text x="365" y="386" class="head">Optional PiDog survey</text><text x="365" y="410" class="body">ROS 2 request → head sweep → reply</text>
+</svg>

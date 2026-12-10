@@ -249,6 +249,11 @@ function addPlatformTabs() {
   selectPlatform(0);
 }
 
+const showMotion = window.matchMedia("(prefers-reduced-motion: no-preference)").matches;
+for (const demo of document.querySelectorAll(".motion-demo details")) {
+  demo.open = showMotion;
+}
+
 const slider = document.querySelector("#servo-angle");
 const angleValue = document.querySelector("#angle-value");
 const pulseValue = document.querySelector("#pulse-value");

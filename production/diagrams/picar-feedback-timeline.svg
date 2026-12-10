@@ -1,0 +1,50 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="440" height="410" viewBox="0 0 440 410" role="img" aria-labelledby="title desc">
+  <title id="title">Where one control period goes</title>
+  <desc id="desc">Illustrative 100-millisecond cycle. The tick is due at zero. The control loop resumes at 20 milliseconds and the drive call returns at 50. That gives 20 milliseconds of wake-up delay and 30 milliseconds from starting the sensor reads through the motor update. The next tick is due at 100 milliseconds.</desc>
+  <defs>
+    <style>
+      text { font-family: 'Segoe UI', Arial, sans-serif; fill: #edf6f5; }
+      .title { font-size: 27px; font-weight: 700; }
+      .label { font-size: 19px; fill: #d5e5e5; }
+      .mark { font-size: 20px; font-weight: 700; }
+      .value { font-size: 24px; font-weight: 700; }
+      .name { font-size: 21px; font-weight: 650; }
+      .code { font-family: Consolas, monospace; font-size: 18px; fill: #c9dedf; }
+    </style>
+    <pattern id="remaining" width="9" height="9" patternUnits="userSpaceOnUse">
+      <rect width="9" height="9" fill="#253940"/>
+      <path d="M-2 2l4-4M0 9l9-9M7 11l4-4" stroke="#637d82" stroke-width="1.5"/>
+    </pattern>
+  </defs>
+  <rect width="440" height="410" rx="12" fill="#0b1922"/>
+  <text x="20" y="39" class="title">Where one control period goes</text>
+  <text x="20" y="70" class="label">Example times in milliseconds (ms)</text>
+
+  <!-- A linear 100 ms scale, from x=25 to x=415. -->
+  <text x="25" y="112" class="label">Tick due</text>
+  <text x="25" y="137" class="mark">0 ms</text>
+  <text x="220" y="112" text-anchor="middle" class="label">Drive call returns</text>
+  <text x="220" y="137" text-anchor="middle" class="mark">50 ms</text>
+  <rect x="25" y="157" width="78" height="16" fill="#ffcf93"/>
+  <rect x="103" y="157" width="117" height="16" fill="#86dfc8"/>
+  <rect x="220" y="157" width="195" height="16" fill="url(#remaining)"/>
+  <path d="M25 145v29 M220 145v29 M103 155v29 M415 155v29" stroke="#edf6f5" stroke-width="2"/>
+  <text x="103" y="207" text-anchor="middle" class="mark">20 ms</text>
+  <text x="103" y="231" text-anchor="middle" class="label">Sampling starts</text>
+  <text x="415" y="207" text-anchor="end" class="mark">100 ms</text>
+  <text x="415" y="231" text-anchor="end" class="label">Next tick due</text>
+
+  <path d="M20 255h400 M20 329h400" stroke="#41585e"/>
+  <g>
+    <rect x="20" y="277" width="5" height="27" rx="2" fill="#ffcf93"/>
+    <text x="36" y="298" class="value" style="fill:#ffcf93">20 ms</text>
+    <text x="132" y="286" class="name">Wake-up delay</text>
+    <text x="132" y="313" class="code">worst_wakeup_us</text>
+  </g>
+  <g>
+    <rect x="20" y="353" width="5" height="27" rx="2" fill="#86dfc8"/>
+    <text x="36" y="374" class="value" style="fill:#94eed5">30 ms</text>
+    <text x="132" y="362" class="name">Sample to motor update</text>
+    <text x="132" y="389" class="code">worst_sample_to_motor_us</text>
+  </g>
+</svg>

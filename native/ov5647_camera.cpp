@@ -6,7 +6,6 @@
 #include <hw/i2c.h>
 
 #include <cerrno>
-#include <algorithm>
 #include <chrono>
 #include <cmath>
 #include <condition_variable>
@@ -28,6 +27,22 @@ namespace {
 constexpr camera_res_t sensor_size{OV5647_FRAME_WIDTH, OV5647_FRAME_HEIGHT};
 constexpr uint32_t fps_q16 = OV5647_FRAME_RATE << 16;
 
+// The RPi platform uses the manual shutter and ISO hooks as an internal link
+// to the sensor. Its IPA always applies the IMX708 mode limits: it counts
+// integration in 7824-pixel lines at 585.6 MHz and keeps gain codes within
+// 112..960. configure_ov5647.py selects the IPA's imx708 camera helper, so a
+// code means an analogue gain of 1024 / (1024 - code).
+//
+// The IPA learns the applied exposure only from IMX708 embedded data, which
+// this sensor does not send, so it measures every frame as if it had the
+// IMX708 driver defaults: 1600 lines of 7056 pixels and gain code 112. Its
+// request divided by that exposure is the correction the measured frame
+// needs, and the plugin applies it to the exposure it actually set. The
+// tuning sets AGC speed 1 so that each request reflects one frame. This
+// opt-in ABI is specific to the IPA in QNX 8.0 librpi_camera_ipa.so.0.5.1.
+constexpr double ipa_line_us = 7824.0 / 585.6;
+constexpr double ipa_assumed_us = 1600 * 7056.0 / 585.6 * 1024.0 / (1024 - 112);
+
 struct Camera {
     // Serialize start/stop while the receiver worker releases lock to wait.
     std::mutex lifecycle;
@@ -43,6 +58,11 @@ struct Camera {
     bool requested = false;
     bool streaming = false;
     ov5647_bus bus{};
+    // The platform calls the shutter hook only when the line count changes,
+    // starting from the same 1600-line default.
+    double ipa_exposure_us = 1600 * ipa_line_us;
+    ov5647_exposure exposure{ipa_assumed_us, 0};
+    bool exposure_stale = true;
 };
 
 int read_register(void* context, uint16_t reg, uint8_t* value)
@@ -189,6 +209,8 @@ int configure_locked(Camera& camera, camera_res_t size)
     if (camera.configured) return EOK;
     const int result = ov5647_configure(&camera.bus);
     camera.configured = (result == EOK);
+    // Configuration restores sensor AEC; the next frame restores this loop.
+    camera.exposure_stale = true;
     if (result != EOK) std::fprintf(stderr, "OV5647 configure on %s failed: %d\n", camera.device, result);
     return result;
 }
@@ -228,6 +250,9 @@ void start_when_armed(Camera& camera)
         return;
     }
     camera.streaming = true;
+    // The IPA measures the first frame of every stream as underexposed, so
+    // hold the loop until the frames it measures were set by this stream.
+    camera.exposure_stale = true;
 }
 
 int start_camera(void* handle, camera_preview_params_t* params, camera_buffer_list_t*)
@@ -255,29 +280,31 @@ int start_camera(void* handle, camera_preview_params_t* params, camera_buffer_li
     return EOK;
 }
 
-// The RPi platform uses these two hooks as an internal link to the sensor,
-// passing integration time in sensor lines and analogue gain in sensor
-// register units. This opt-in ABI is specific to its IPA implementation.
 int set_ipa_exposure(void* handle, double lines)
 {
     if (!handle || !std::isfinite(lines) || lines < 0) return EINVAL;
     auto& camera = *static_cast<Camera*>(handle);
     std::lock_guard<std::mutex> lock(camera.lock);
-    if (!camera.configured) return EAGAIN;
-    constexpr double line_us = 2271.0 * 1000000.0 / 81666667.0;
-    const auto us = std::clamp(lines * line_us,
-                               double(OV5647_EXPOSURE_MIN_US), double(OV5647_EXPOSURE_MAX_US));
-    return ov5647_set_exposure_us(&camera.bus, static_cast<uint32_t>(us + 0.5));
+    camera.ipa_exposure_us = lines * ipa_line_us;
+    return EOK;
 }
 
-int set_ipa_gain(void* handle, unsigned gain16)
+// The platform calls this once for every frame the IPA processes.
+int set_ipa_gain(void* handle, unsigned code)
 {
-    if (!handle) return EINVAL;
+    if (!handle || code >= 1024) return EINVAL;
     auto& camera = *static_cast<Camera*>(handle);
     std::lock_guard<std::mutex> lock(camera.lock);
     if (!camera.configured) return EAGAIN;
-    const auto gain = std::clamp(gain16, OV5647_GAIN_MIN16, OV5647_GAIN_MAX16);
-    return ov5647_set_gain16(&camera.bus, static_cast<uint16_t>(gain));
+    const double request_us = camera.ipa_exposure_us * 1024.0 / (1024 - code);
+    if (!camera.exposure_stale
+        && !ov5647_exposure_step(&camera.exposure, request_us / ipa_assumed_us)) {
+        return EOK;
+    }
+    const int result = ov5647_set_total_exposure(&camera.bus, camera.exposure.total_us);
+    camera.exposure_stale = result != EOK;
+    if (result == EOK) ov5647_exposure_applied(&camera.exposure);
+    return result;
 }
 
 int frame_types(void*, int* count, camera_frametype_t* types)

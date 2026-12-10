@@ -2,6 +2,7 @@
 
 import argparse
 from difflib import unified_diff
+import json
 import os
 from pathlib import Path
 import platform
@@ -10,8 +11,10 @@ import stat
 import tempfile
 
 PLUGIN = "libov5647_external_camera.so"
+TUNING_NAME = "rpi5_algorithm_ov5647.json"
 CONFIG = Path("/etc/config/sensor/sensor_rpi5.conf")
 LIBRARY = Path("/usr/lib") / PLUGIN
+TUNING = Path("/etc/config/sensor/rpi5") / TUNING_NAME
 
 
 def single(pattern, text, label):
@@ -52,28 +55,40 @@ def transform(current, original, unit, rollback=False):
     )
     for field, expected, replacement in fields:
         target = setting(target, field, expected, replacement)
-    algo = single(r"^[ \t]*algorithm_config[ \t]*=[ \t]*/etc/config/sensor/rpi5/"
-                  r"rpi5_algorithm_imx708\.json,[ \t]*imx708[ \t]*\r?\n", target, "IMX708 algorithm")
-    target = target[:algo.start()] + target[algo.end():]
+    imx708 = r"/etc/config/sensor/rpi5/rpi5_algorithm_imx708\.json,[ \t]*imx708"
+    algo = single(rf"^[ \t]*algorithm_config[ \t]*=[ \t]*{imx708}[ \t]*\r?\n", target, "IMX708 algorithm")
+    # Earlier releases ran this unit without the IPA and disabled its ISP_TUNING block.
+    legacy = target[:algo.start()] + target[algo.end():]
+    # The IPA's ov5647 helper has no embedded-data parser, and the QNX IPA
+    # parses every frame, so it crashes the service. The plugin converts the
+    # imx708 helper's gain codes instead.
+    target = setting(target, "algorithm_config", imx708, f"{TUNING.as_posix()}, imx708")
 
     old_isp = block(original, isp).group()
     single(rf"^[ \t]*sensor_units[ \t]*=[ \t]*{name}[ \t]*(?=\r?$)", old_isp, f"{isp} association")
     marker = f"# PiCar OV5647 unit {unit}: {isp} disabled"
     active = block(current, name)
-    if active.group() == stock:
-        active_isp = block(current, isp)
-        if active_isp.group() != old_isp or marker in current:
-            raise ValueError(f"{isp} differs from its backup; inspect the config before installing")
-        if rollback:
-            return current
-        new = current[:active.start()] + target + current[active.end():]
-        return new.replace(old_isp, marker, 1)
-    if active.group() != target or current.count(marker) != 1 or re.search(rf"(?m)^begin {isp}\b", current):
+    if active.group() == legacy:
+        if current.count(marker) != 1 or re.search(rf"(?m)^begin {isp}\b", current):
+            raise ValueError(f"{isp} differs from the installed configuration; inspect the config")
+        new = current[:active.start()] + (stock if rollback else target) + current[active.end():]
+        return new.replace(marker, old_isp, 1)
+    if active.group() not in (stock, target):
         raise ValueError(f"{name} differs from both the saved and installed configuration")
-    if not rollback:
-        return current
-    new = current[:active.start()] + stock + current[active.end():]
-    return new.replace(marker, old_isp, 1)
+    if block(current, isp).group() != old_isp or marker in current:
+        raise ValueError(f"{isp} differs from its backup; inspect the config before installing")
+    replacement = stock if rollback else target
+    return current[:active.start()] + replacement + current[active.end():]
+
+
+def check_tuning(data, path):
+    try:
+        tuning = json.loads(data)
+        names = {name for algorithm in tuning["algorithms"] for name in algorithm}
+    except (ValueError, TypeError, KeyError) as error:
+        raise ValueError(f"{path} is not a Raspberry Pi tuning file: {error}") from None
+    if tuning.get("target") != "pisp" or not {"rpi.agc", "rpi.awb", "rpi.lux"} <= names:
+        raise ValueError(f"{path} is not a Pi 5 tuning file with AGC, AWB and lux")
 
 
 def atomic_write(path, data, mode, *, exclusive=False):
@@ -106,6 +121,7 @@ def run(args):
                                fromfile=str(cfg), tofile=str(cfg))), end="")
     if not args.rollback:
         print(f"Plugin: {args.plugin} -> {LIBRARY}")
+        print(f"Tuning: {args.tuning} -> {TUNING}")
     print(f"Configuration backup: {backup}")
     if not args.apply:
         print("Dry run. Pass --apply to write the changes.")
@@ -125,6 +141,9 @@ def run(args):
             # ELF64 little-endian shared object for AArch64.
             if data[:6] != b"\x7fELF\x02\x01" or data[16:20] != b"\x03\x00\xb7\x00":
                 raise ValueError(f"{args.plugin} is not an AArch64 shared object")
+            tuning = args.tuning.read_bytes()
+            check_tuning(tuning, args.tuning)
+            atomic_write(TUNING, tuning, 0o644)
             atomic_write(LIBRARY, data, 0o755)
         if before != after:
             atomic_write(cfg, after.encode("utf-8"), stat.S_IMODE(cfg.stat().st_mode))
@@ -136,6 +155,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--unit", required=True, type=int, choices=(3, 4))
     parser.add_argument("--plugin", type=Path, default=Path(__file__).with_name(PLUGIN))
+    parser.add_argument("--tuning", type=Path, default=Path(__file__).with_name(TUNING_NAME))
     parser.add_argument("--rollback", action="store_true", help="restore just this unit from its initial backup")
     parser.add_argument("--apply", action="store_true", help="write changes (the default prints a preview)")
     try:

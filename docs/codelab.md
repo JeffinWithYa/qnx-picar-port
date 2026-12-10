@@ -404,6 +404,16 @@ Pause other programs that talk to the HAT for the live check. Imagine that the b
 >
 > - Measure how the three downward-facing sensors respond to a bright surface, a dark line, and a drop-off.
 > - Use your readings to set thresholds the driving code can use to tell them apart.
+> - Follow a strip of tape and use the controller’s output to tell why the car stopped.
+
+The three channels are the downward-facing sensors on the black board at the front of the chassis. From the car’s point of view they are left, center, and right, which the program reads as A0, A1, and A2.
+
+<div class="photo-pair">
+<figure>
+<img src="../production/media/picar-grayscale-sensor.jpg" alt="The PiCar-X three-channel infrared line sensor, mounted facing downward at the front of the chassis.">
+<figcaption>Three-channel line sensor, facing the ground</figcaption>
+</figure>
+</div>
 
 **Sources** [`picar-native` grayscale command](../native/lab.cpp) · [Reflectance readings](../native/control.cpp)
 
@@ -433,7 +443,35 @@ EOF
 
 Replace the example numbers with your measurements. Pass `--config course.conf` in the driving lessons. The C++ controller applies these thresholds with either the QNX bus or simulated inputs.
 
-**Checkpoint** Identify which sensor is over the dark strip from the printed values. Show how raising the module changes your cliff readings.
+### Follow a straight tape line
+
+<figure class="motion-demo">
+<details>
+<summary>Watch PiCar follow the tape <span>11 seconds · real time</span></summary>
+<img src="../production/media/picar-line-follow.gif" width="400" height="166" loading="lazy" alt="PiCar-X follows a black strip across a wood floor between rows of model trees. The tape stays beneath the front of the car as it moves.">
+</details>
+<figcaption>Watch where the tape meets the front of the chassis. That is where the three downward-facing sensors read the floor as PiCar drives.</figcaption>
+</figure>
+
+Lay a straight strip of black tape on the level floor you calibrated. Place PiCar with its center sensor over the tape and its outer sensors over bare floor. When only the center sensor sees tape, the car steers straight. If the tape shifts under the left or right sensor, the front wheels steer toward that side to bring the tape back to the center.
+
+Leave the path clear and run this two-second test in the PiCar terminal. Use the HAT revision printed on your board (`v4` or `v5`).
+
+**Sources** [`picar-native` follow command](../native/lab.cpp) · [Steering and stop decisions](../native/control.cpp)
+
+```sh
+./picar-native --hardware --arm --hat v4 --config course.conf follow 2
+```
+
+Read the line starting with `stop=`. A normal run ends with `stop=time budget`. If all three sensors see bare floor, the car stops early with `stop=line lost or ambiguous`. If any sensor reads at or below its calibrated cliff threshold, it stops with `stop=cliff threshold`.
+
+Try the cliff case with simulated sensor readings. The wheels stay still, and `updates=0` shows that the controller detected the drop before its first drive command.
+
+**Sources** [`picar-native` simulated follow command](../native/lab.cpp) · [Simulated sensor readings](../native/sim_io.cpp)
+
+```sh
+./picar-native --scenario cliff follow 2
+```
 
 [^1]: [Reflectance sampling](../native/control.cpp)
 [^2]: [QNX bus requests](../native/qnx_io.cpp)
@@ -444,6 +482,15 @@ Replace the example numbers with your measurements. Pass `--config course.conf` 
 > - Use the time between a sound pulse and its echo to measure the distance to a target.
 > - Check how the program handles a missing echo.
 > - Explain why repeated readings can differ with the target held still.
+
+The two round transducers at the front of the car are the ultrasonic pair. One sends the pulse and the other hears the echo.
+
+<div class="photo-pair">
+<figure>
+<img src="../production/media/picar-x-front.jpg" alt="Front view of the PiCar-X. The two round ultrasonic transducers face forward at the front of the car.">
+<figcaption>Front view of the PiCar-X, showing the ultrasonic sensor facing forward</figcaption>
+</figure>
+</div>
 
 **Sources** [`picar-native` sonar command](../native/lab.cpp) · [QNX echo measurement](../native/qnx_io.cpp)
 
@@ -465,14 +512,10 @@ Trace a **read** through `MsgSend()`. QNX copies the request to the GPIO manager
 
 Where does the stopwatch start? The client repeatedly asks for the pin level, an approach called **polling**. It timestamps the replies that first report high and low. A two-millisecond high interval corresponds to about 34 cm. The delays between each electrical edge and the corresponding reply can differ, so the distance can vary even with the card held still. In a QNX driver that owns a hardware interrupt, a thread can sleep in `InterruptWait()` until the hardware signals an event. This PiCar client samples through the existing GPIO manager. Hold the card at one mark, take three readings and compare their spread with the change when you move the card to the second mark.[^4]
 
-**Exercise** Run `./picar-native --scenario no-echo sonar` and explain why unavailable range makes the motion loop hold.[^5][^6]
-
 [^1]: [PiCar GPIO client](../native/qnx_io.cpp)
 [^2]: [QNX MsgSend](https://www.qnx.com/developers/docs/8.0/com.qnx.doc.neutrino.lib_ref/topic/m/msgsend.html)
 [^3]: [Pi GPIO message layout](https://github.com/qnx/Raspberry-Pi-Hardware-Component-Samples/blob/main/common/system/gpio/sys/rpi_gpio.h)
 [^4]: [QNX interrupt wait](https://www.qnx.com/developers/docs/8.0/com.qnx.doc.neutrino.lib_ref/topic/i/interruptwait.html)
-[^5]: [Sonar command source](../native/lab.cpp)
-[^6]: [Missing-echo simulation](../native/sim_io.cpp)
 ## 7. Trace steering, pan and tilt to servo PWM
 
 > ### Learning outcomes
@@ -480,7 +523,15 @@ Where does the stopwatch start? The client repeatedly asks for the pin level, an
 > - Move the steering and camera servos and explain how a requested angle becomes an electrical pulse.
 > - Use the slider to predict the bytes in a steering command.
 
-Keep the linkage and gimbal clear. Use your saved servo offsets if your kit requires them.
+<figure class="motion-demo">
+<details>
+<summary>Watch the servo sweep <span>11 seconds · 4× speed</span></summary>
+<img src="../production/media/picar-servo-sweep.gif" width="360" height="396" loading="lazy" alt="On a stationary PiCar-X, the front wheels steer left and right. The camera then turns side to side and tips up and down before returning to center.">
+</details>
+<figcaption>Watch the front tires for steering (P2), then the camera bracket for pan (P0, side to side) and tilt (P1, up and down). The filmed sweeps use wider angles than the commands below.</figcaption>
+</figure>
+
+Keep the linkage clear. Use your saved servo offsets if your kit requires them.
 
 **Sources** [`picar-native` servo and look commands](../native/lab.cpp) · [Servo control](../native/control.cpp)
 
@@ -511,6 +562,14 @@ Pan is P0, tilt P1 and steering P2. **Pulse-width modulation (PWM)** sets an ang
 > - Explain how the code stops the motors before reversing them.
 
 Check the version printed on your board. V4 sends direction to BCM 23/24 and PWM to P13/P12. V5 drives P12/P13 and P14/P15. Raise both rear wheels off the bench before the pulse tests and substitute `v5` for V5 hardware.
+
+<figure class="motion-demo">
+<details>
+<summary>Watch the rear wheels reverse <span>13 seconds · real time</span></summary>
+<img src="../production/media/picar-rear-motors.gif" width="420" height="252" loading="lazy" alt="Overhead view of the two raised rear wheels spinning forward, coming to rest, then spinning in reverse and stopping again.">
+</details>
+<figcaption>Watch the tread on either tire. The V4 runs four seconds forward, pauses for three, then reverses for four. During each run, the motors receive power for 40% of each electrical cycle. The commands below use shorter pulses.</figcaption>
+</figure>
 
 **Sources** [`picar-native` drive and stop commands](../native/lab.cpp) · [Motor control](../native/control.cpp)
 
@@ -561,7 +620,12 @@ if (*sample.range_cm <= stop_cm) {
 }
 ```
 
-On QNX, `Tick` creates a private **channel**, a place where its thread can receive notifications. `ConnectAttach()` gives the timer a route back to that channel. `timer_create()` selects a monotonic clock, which measures elapsed time independently of the date. `timer_settime()` sets both the first expiration and the repeating interval to 100 milliseconds. At expiration QNX sends a **pulse**, a small one-way notification. The waiting thread becomes ready to run. The scheduler decides when it actually gets a processor. The program checks the time again before driving the motors.[^1][^2]
+PiCar uses the repeating-timer pattern from the QNX course. `ChannelCreate()` creates a private **channel**, a place where the driving thread can receive notifications. `ConnectAttach()` connects PiCar to its own channel. `SIGEV_PULSE_INIT()` prepares a **pulse**, a small one-way notification that the timer will send over that connection. `timer_create()` pairs that event with a monotonic clock, which measures elapsed time independently of the date. `timer_settime()` asks for the first pulse after 100 milliseconds and another every 100 milliseconds after that.[^1][^2][^3]
+
+<figure class="feedback-diagram">
+<img src="../production/diagrams/picar-feedback-pulse.svg" width="440" height="409" alt="Every 100 milliseconds the QNX timer sends a pulse to PiCar’s private channel. A waiting thread becomes ready. It starts sampling once the scheduler gives it a processor.">
+<figcaption>The pulse tells the thread when to sample. The thread itself reads the distance and the three ground sensors after it resumes.</figcaption>
+</figure>
 
 ```cpp native/lab.cpp
 if (TimerTimeout(CLOCK_MONOTONIC, _NTO_TIMEOUT_RECEIVE, nullptr, &timeout, nullptr) == -1
@@ -572,7 +636,7 @@ if (TimerTimeout(CLOCK_MONOTONIC, _NTO_TIMEOUT_RECEIVE, nullptr, &timeout, nullp
 }
 ```
 
-`MsgReceivePulse()` takes the next pulse or puts the thread to sleep. The 200-millisecond receive timeout above gives the program a way out if no pulse arrives. The **100-millisecond control period** is a separate limit. A thread can receive a pulse successfully and still run too late to act on it.[^3]
+`MsgReceivePulse()` takes a pulse immediately if one is already queued. Otherwise the thread waits in the `RECEIVE` state shown above. `TimerTimeout()` limits that receive wait to **200 milliseconds**. The **100-millisecond control period** is measured from the scheduled tick. If the thread resumes a full period late, the loop requests a stop before reading any sensors.[^4][^5]
 
 **Observe a waiting thread.** Paste this block into the QNX shell from the deployed directory. It runs five seconds of simulated clear-road input. The real QNX kernel supplies the timer. The shell’s `$!` is the process ID of the program just started in the background.
 
@@ -587,15 +651,24 @@ pidin -p "$car_pid" timers
 wait "$car_pid"
 ```
 
-Look in the thread-state column for `RECEIVE` between ticks. A snapshot might catch the thread running instead. In the timer listing, look for the repeating interval. In the final summary, `worst_wakeup_us` is the largest observed delay between a scheduled tick and the loop resuming, including a wake-up that leads to a stop. `worst_sample_to_motor_us` measures from the start of sampling through the return of a motor command. If no motor update finished, that second counter stays zero. The two maxima can come from different ticks. Repeat the same simulation while streaming the camera in chapter 11. For a recording of which thread ran or waited at each instant, use System Profiler on an instrumented QNX image.[^4][^5]
+Look in the thread-state column for `RECEIVE` between ticks. A snapshot might catch the thread running instead. In the timer listing, look for the repeating interval.[^6]
 
-**Checkpoint** The obstacle fixture permits three updates and then stops. The cliff and no-echo fixtures hold before applying duty.
+<figure class="feedback-diagram">
+<img src="../production/diagrams/picar-feedback-timeline.svg" width="440" height="410" alt="Example cycle with a tick due at 0 milliseconds, sampling starting at 20, the drive command returning at 50, and the next tick due at 100. Wake-up delay is 20 milliseconds and the motor update takes another 30.">
+<figcaption>In this example, reading sonar and the ground sensors, deciding where to steer, writing the steering angle, and sending the motor command all fit between the 20 and 50 ms marks.</figcaption>
+</figure>
 
-[^1]: [PiCar timer and drive loop](../native/lab.cpp)
+Read the final summary in **microseconds** (one thousand per millisecond). If this were the only tick, the program would print `worst_wakeup_us=20000` and `worst_sample_to_motor_us=30000`. Across a run, each counter keeps its own maximum. Compare with the `cliff` simulation above. The thread wakes and reads the sensors, but it stops before calling `drive()`. With zero completed drive updates, the second counter stays at zero.
+
+Repeat the clear-road simulation while streaming the camera in chapter 11 and compare each counter with its earlier value. For a recording of which thread ran or waited at each instant, use System Profiler on an instrumented QNX image.[^7]
+
+[^1]: [QNX Realtime Programming course](https://qnx.software/en/developers/get-started/training/catalog/realtime-programming-for-the-qnx-os) · “Timers, Clocks and Timeouts,” repeating-timer exercise (`reptimer.c`), and “QNX Interprocess Communication,” pulses.
 [^2]: [QNX timer creation](https://www.qnx.com/developers/docs/8.0/com.qnx.doc.neutrino.lib_ref/topic/t/timer_create.html)
-[^3]: [QNX pulse receive](https://www.qnx.com/developers/docs/8.0/com.qnx.doc.neutrino.lib_ref/topic/m/msgreceivepulse.html)
-[^4]: [QNX pidin](https://www.qnx.com/developers/docs/8.0/com.qnx.doc.neutrino.utilities/topic/p/pidin.html)
-[^5]: [QNX System Profiler](https://qnx.com/developers/docs/8.0/com.qnx.doc.ide.userguide/topic/sysprof_editor.html)
+[^3]: [PiCar timer and drive loop](../native/lab.cpp)
+[^4]: [QNX pulse receive](https://www.qnx.com/developers/docs/8.0/com.qnx.doc.neutrino.lib_ref/topic/m/msgreceivepulse.html)
+[^5]: [QNX TimerTimeout and the receive-blocked state](https://www.qnx.com/developers/docs/8.0/com.qnx.doc.neutrino.lib_ref/topic/t/timertimeout.html)
+[^6]: [QNX pidin](https://www.qnx.com/developers/docs/8.0/com.qnx.doc.neutrino.utilities/topic/p/pidin.html)
+[^7]: [QNX System Profiler](https://qnx.com/developers/docs/8.0/com.qnx.doc.ide.userguide/topic/sysprof_editor.html)
 ## 10. Follow audio through QNX services
 
 > ### Learning outcomes
@@ -603,6 +676,15 @@ Look in the thread-state column for `RECEIVE` between ticks. A snapshot might ca
 > - Check whether QNX detects the USB microphone and exposes an audio interface.
 > - Record and play back a clip to verify you captured recognizable sound.
 > - Distinguish submitting a USB request from receiving its samples.
+
+The oval speaker is mounted on the Robot HAT. The USB microphone is the small adapter plugged in beside it.
+
+<div class="photo-pair">
+<figure>
+<img src="../production/media/picar-speaker-mic.jpg" alt="Close-up of the Robot HAT speaker and a USB microphone plugged in beside it.">
+<figcaption>Robot HAT speaker and the USB microphone plugged in beside it</figcaption>
+</figure>
+</div>
 
 ```sh
 sudo pidin ar | grep -E 'io-snd|mm-renderer'
@@ -651,8 +733,6 @@ Follow one group of packets. `usbd_io()` submits the request to QNX’s USB serv
 
 There are two time limits to point out in the code. The `1000` in `usbd_io()` gives the USB request one second. The helper separately gives the recording thread two seconds to hear from the callback. `sem_clockwait()` uses an absolute deadline on `CLOCK_MONOTONIC`, the elapsed-time clock. Correcting the Pi’s date while it records leaves the waiting budget intact. An interrupted wait retries against that same deadline. If the wait times out, the helper asks the USB stack to abort the pipe.[^4]
 
-**Checkpoint** A one-second recording contains 48,000 mono 16-bit samples. Explain which service handles USB discovery and which layer exposes a PCM device.
-
 [^1]: [QNX Quick Start audio](https://qnx.com/developers/docs/qnxeverywhere/com.qnx.doc.target_images/topic/qsti/next-steps.html#audio)
 [^2]: [USB helper and completion callback](../native/usb_mic.c)
 [^3]: [QNX USB endpoint I/O](https://www.qnx.com/developers/docs/qnxeverywhere/com.qnx.doc.qpg/topic/driver_USB_IO_endpoints.html)
@@ -663,6 +743,15 @@ There are two time limits to point out in the code. The `1000` in `usbd_io()` gi
 >
 > - Capture a still image and verify the live camera stream.
 > - Trace how a QNX pulse signals that a frame is ready and how the program turns it into an image.
+
+The camera is the module at the front of the car, above the two ultrasonic transducers.
+
+<div class="photo-pair">
+<figure>
+<img src="../production/media/picar-x-front.jpg" alt="Front view of the PiCar-X. The camera faces forward above the ultrasonic transducers.">
+<figcaption>Front view of the PiCar-X, showing the camera facing forward</figcaption>
+</figure>
+</div>
 
 The camera ribbon carries two kinds of traffic. I²C lets the Pi read and change settings on the OV5647 sensor, including exposure. Two high-speed lanes carry the pixels to RP1, the Pi 5’s input/output chip. That link is called Camera Serial Interface 2 (CSI-2). The platform uses direct memory access (DMA) to place image data in memory for processing. Reading the chip’s identification number checks the settings connection. Seeing your scene change in successive pictures checks the pixel path all the way to the QNX client.
 
@@ -724,7 +813,7 @@ python3 -m qnx_picar --hardware stream
 
 The CLI selects a registered CSI camera by default. Pass `--unit 4` to either command when you want the CAM/DISP1 connector specifically.
 
-The bench stream delivered 100 distinct 1536×864 JPEGs in 4.23 seconds over loopback. When you repeat the exercise, compare a matte white object and your mission marker in the same light. The bench's low-light sample showed a red cast that can affect color thresholds.
+The bench stream delivered 100 distinct 1536×864 JPEGs in 4.23 seconds over loopback. When you repeat the exercise, compare a matte white object and your mission marker in the same light. Before the OV5647 tuning was installed, the bench's low-light sample showed a red cast. With the tuning, whites still read a few percent blue, so set color thresholds in the light your mission uses.
 
 ```c native/snapshot.c
 struct sigevent event;
@@ -944,95 +1033,131 @@ On the target, inspect `ls -l /dev/sensor/camera4` and `slog2info -b sensor_serv
 [^8]: [Receiver checks](../native/ov5647_link.cpp)
 [^9]: [Plugin startup and shutdown](../native/ov5647_camera.cpp)
 [^10]: [QNX condition-variable wait](https://www.qnx.com/developers/docs/8.0/com.qnx.doc.neutrino.lib_ref/topic/p/pthread_cond_wait.html)
-## 12. Trace a complete drive
-
-> ### Learning outcomes
->
-> - Run a short, supervised line-following drive.
-> - Use the printed stop reason and timing measurements to explain how a sensor reading changed the car’s behavior.
-
-Verify the wheel direction on the raised car. After calibration, place the car on a level course with a line, clear space and a flat obstacle. Supervise a short run.
-
-**Sources** [`picar-native` follow command](../native/lab.cpp) · [Driving controller](../native/control.cpp)
-
-```sh
-./picar-native --hardware --arm --hat v4 --config course.conf follow 2
-```
-
-Watch the steering correct toward the line, then repeat with the obstacle in view of the range sensor. Save the summary from each run. For `stop=obstacle`, find the range check that prevented another drive update. For `stop=control deadline`, trace the three checks around the scheduled wake-up, steering and motor write. A large `worst_wakeup_us` points to a late start. A large `worst_sample_to_motor_us` tells you that a completed read-and-write sequence took time, including time spent waiting on device services. Work that stopped before the motor write has no sample-to-motor measurement. Match the line of terminal output to the wheels in your video before drawing a conclusion.[^1][^2]
-
-**Exercise** Lower one of the simulated sensor values beneath its cliff threshold or move a target within range on the bench. Compare the two stop paths.
-
-[^1]: [Drive loop and timing summary](../native/lab.cpp)
-[^2]: [Stop reasons](../native/control.cpp)
 ## 13. Give the PiCar a local LLM mission
 
 > ### Learning outcomes
 >
-> - Give PiCar a plain-language task through a language model running on the Pi.
-> - Use repeatable examples to show how the car checks visibility and distance before allowing motion.
+> - Give PiCar a spoken task and trace it from the microphone to a camera observation.
+> - Follow a sequence of tool calls from Qwen and see how each result affects its next decision.
+> - Explain which decisions depend on the camera and which steering corrections happen every 100 milliseconds on QNX.
 
-Use QNX's AArch64 `llama-server` package and CPU inference. The official 8.0.3 extra repository supplies the version below. The Quick Start 8.0.5 image lists that repository alongside its own.[^1][^2]
+Say **“Patrol the forest. If you see a deer, alert me and call PiDog.”** Whisper Tiny turns your speech into words on PiCar. Qwen3.5-0.8B, a small language model that also accepts images, looks at a photo from the car. It can request several functions during the same task. A **tool** is a named function the application allows Qwen to request. Python checks the request, runs the function and sends its result back. The USB audio, camera images and inference all stay on the board. [Voice capture](../lab/stage_voice.py) · [Agent and tool definitions](../lab/vision_agent.py) · [Qwen model card](https://huggingface.co/Qwen/Qwen3.5-0.8B)
 
-`llama.cpp` supplies the GGUF loader, text generation, grammar and local HTTP server in one runtime. QNX also packages ONNX Runtime for executing ONNX graphs, which fits a separate vision model. TensorRT Edge-LLM supports QNX deployments on compatible NVIDIA targets. This exercise uses the Pi 5's CPU with no GPU dependency.[^3][^4]
+![A spoken task and a PiCar photo enter the local decision loop. Qwen calls one function, receives its result, and decides again. The QNX controller owns steering and the stop checks.](../production/diagrams/picar-specialized-mission.svg)
+
+### Set up the board once
+
+Use the runtime from chapter 3, the USB microphone from chapter 10 and the physical camera unit from chapter 11. Use the current controller from this checkout for tape turns. Close the streaming preview to release the camera. If the runtime is already installed, copy the rebuilt controller, microphone helper and updated lab files from your workstation. [Controller build](../Makefile) · [Controller](../native/lab.cpp) · [USB microphone helper](../native/usb_mic.c)
+
+**Sources** [Vision agent](../lab/vision_agent.py) · [Audio client](../lab/stage_voice.py) · [Controller launcher](../lab/agent_mission.py) · [PiDog service](../lab/stage_peer.py)
+
+```bat tab=windows
+scp -O build\picar-native build\picar-usb-mic picar-qnx:picar-qnx/
+scp -O lab\vision_agent.py lab\stage_voice.py lab\agent_mission.py lab\stage_peer.py picar-qnx:picar-qnx/lab/
+ssh picar-qnx "chmod u+x picar-qnx/picar-native picar-qnx/picar-usb-mic"
+```
+
+```sh tab=linux
+scp -O build/picar-native build/picar-usb-mic picar-qnx:picar-qnx/
+scp -O lab/vision_agent.py lab/stage_voice.py lab/agent_mission.py lab/stage_peer.py picar-qnx:picar-qnx/lab/
+ssh picar-qnx 'chmod u+x picar-qnx/picar-native picar-qnx/picar-usb-mic'
+```
+
+Run the remaining commands **on PiCar**. In addition to Qwen's language weights, download its matching **vision projector**. It converts image features into numbers that Qwen can use alongside text. The three files total about 815 MB. NumPy handles audio samples and shrinks frames. The JPEG encoder comes from the camera chapter. [QNX llama.cpp guide](https://qnx.github.io/codelabs/running-llama-cpp-qnx/index.html) · [Whisper weights](https://huggingface.co/ggerganov/whisper.cpp/tree/5359861c739e955e79d9a303bcbc70fb988958b1) · [Qwen weights and projector](https://huggingface.co/unsloth/Qwen3.5-0.8B-GGUF/tree/6ab461498e2023f6e3c1baea90a8f0fe38ab64d0)
 
 ```sh
-sudo apk --no-cache add llama.cpp=0.0.9006-r1 llama-server=0.0.9006-r1
+sudo apk add whisper.cpp=0_git20260729-r0 llama-server=0.0.9006-r1 llama.cpp=0.0.9006-r1 python3-numpy
+mkdir -p ~/models/picar-mission
+cd ~/models/picar-mission
+w=https://huggingface.co/ggerganov/whisper.cpp/resolve/5359861c739e955e79d9a303bcbc70fb988958b1
+q=https://huggingface.co/unsloth/Qwen3.5-0.8B-GGUF/resolve/6ab461498e2023f6e3c1baea90a8f0fe38ab64d0
+curl -fL -C - -o ggml-tiny.en.bin "$w/ggml-tiny.en.bin"
+curl -fL -C - -o Qwen3.5-0.8B-Q4_K_M.gguf "$q/Qwen3.5-0.8B-Q4_K_M.gguf"
+curl -fL -C - -o mmproj-F16.gguf "$q/mmproj-F16.gguf"
+sha256sum -c <<'EOF'
+921e4cf8686fdd993dcd081a5da5b6c365bfde1162e72b08d75ac75289920b1f  ggml-tiny.en.bin
+bd258782e35f7f458f8aced1adc053e6e92e89bc735ba3be89d38a06121dc517  Qwen3.5-0.8B-Q4_K_M.gguf
+56e4c6cfe73b0c82e3e82bc518d7591997e61d81f723fc41a586f4fa69ea2453  mmproj-F16.gguf
+EOF
 ```
 
-Download the [Qwen2.5 0.5B Instruct Q4_K_M GGUF](https://huggingface.co/Qwen/Qwen2.5-0.5B-Instruct-GGUF) on the workstation, copy it to the PiCar bundle, and start a loopback server in a separate PiCar session.
-
-**Source** [Upstream `llama-server` implementation](https://github.com/ggml-org/llama.cpp/tree/master/tools/server)
+Start Qwen in one terminal and Whisper in a second. Leave both running between commands. Each service listens on the board's own loopback address. The library path on the Qwen command selects its matching math library. The `--jinja` option enables the model's chat template for tool calls. [QNX-packaged server source](https://github.com/ggml-org/llama.cpp/tree/c5a3bc39b1b0fe56954c6adb99e89b25d5e7b9cb/tools/server) · [Whisper server](https://github.com/ggml-org/whisper.cpp/tree/master/examples/server)
 
 ```sh
-export LD_LIBRARY_PATH="/usr/lib/llama.cpp${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
-llama-server -m qwen2.5-0.5b-instruct-q4_k_m.gguf -ngl 0 --device BLAS -c 1024 -t 2 --host 127.0.0.1 --port 8081
+cd ~/models/picar-mission
+LD_LIBRARY_PATH=/usr/lib/llama.cpp llama-server -m Qwen3.5-0.8B-Q4_K_M.gguf \
+  --mmproj mmproj-F16.gguf --no-mmproj-offload --device none -ngl 0 \
+  -c 4096 -np 1 -t 3 -tb 3 --jinja --reasoning off --host 127.0.0.1 --port 8085
 ```
-
-Ask the robot to approach a blue marker it can see and look around when it stops. The first run supplies a generated camera frame and simulates motion.
-
-**Source** [`lab/agent_mission.py`](../lab/agent_mission.py)
 
 ```sh
-python3 lab/agent_mission.py --require-standoff --task 'Drive toward the blue marker and look around there.'
-python3 lab/agent_mission.py --require-standoff --hide-marker
+cd ~/models/picar-mission
+GGML_BACKEND_PATH=/usr/lib/libggml-cpu.so.0 whisper-server -m ggml-tiny.en.bin \
+  -t 3 -ac 300 -bo 1 -bs 1 -ng -nf --host 127.0.0.1 --port 8084
 ```
 
-```cpp native/perception.cpp
-const auto [red, green, blue] = pixel;
-if (blue > 110 && blue >= red + 45 && blue >= green + 45) {
-    column_sum += x;
-    ++hits;
-}
+### Speak a task with the wheels parked
+
+Start in preview. Place a prop in view, press Enter and say **“If you see a deer, report it.”** Use the camera unit you checked in chapter 11. Watch the transcript, the camera label, each requested tool and its result. Move the prop out of view and repeat the same sentence. Compare the two runs. [Agent entry point](../lab/vision_agent.py) · [QNX camera helper](../native/snapshot.c)
+
+```sh
+cd ~/picar-qnx
+python3 -u -m lab.vision_agent --unit 4
 ```
 
-The C++ detector reports marker visibility, bearing, and image coverage. The model gets marker visibility and the instruction. A grammar restricts its response to a digit, which the client maps to `HOLD`, `LOOK`, or `APPROACH_AND_LOOK`. The client removes the approach choice when no marker is visible. `--require-standoff` also holds if the model picks a stationary scan for an approach task.[^5]
+Read the **Qwen interpreted** line first. Whisper supplies your words. Qwen identifies the subject, the actions you requested and the condition for each action. For “Let the station know if a deer comes into view,” look for `call_pidog` with `visible` and the subject `deer`. Try “Let me know if the lane is clear of deer” with the same photo. This changes both the recipient and the condition. You can name another visible prop in your own words. The printed interpretation lets you catch a misunderstanding before moving to hardware. [Mission interpreter](../lab/vision_agent.py)
 
-```python lab/agent_mission.py
-with urlopen(request, timeout=45) as response:
-    result = json.loads(response.read(65537))
-generated = result.get("content")
-if not isinstance(generated, str) or generated.strip() not in allowed:
-    raise ValueError("model returned an unrecognized mission")
-return allowed[generated.strip()]
+The agent rereads the transcript to check the proposed visual condition and distance, permission for travel, or whether a direct station call should happen immediately. If those readings disagree, Qwen gets one chance to revise the plan. When an action depends on sight, Qwen answers two questions about the same JPEG and the subject from the plan. Disagreement leaves the condition unknown. Qwen then chooses a function, Python checks the call, and the result goes back with its call ID. If you asked for both a report and a station survey, you can see two separate calls and the station acknowledgment in the log. A small model can still misread an instruction or agree twice about the wrong object. [Camera and tool loop](../lab/vision_agent.py)
+
+```python lab/vision_agent.py
+messages.append({"role": "tool", "tool_call_id": call_id, "content": result})
 ```
 
-The model runs outside the 100 ms control loop. After inference and before each short approach, the mission takes a fresh image. The C++ controller limits motion and applies its range, cliff and timing checks. At sonar stand-off, the car stops and pans.
+| Tool | What happens |
+| --- | --- |
+| `patrol_forest()` | Follow the tape for up to three segments of two seconds each. If the tape disappears, the controller can finish a bounded search. Between segments the car checks for a change in the camera view. Qwen inspects the next checkpoint. |
+| `navigate()` | Advance one short tape checkpoint of up to 0.65 seconds and look again. |
+| `report_observation()` | Log the subject and the camera finding once when the requested condition holds. The subject can be a deer, a dragon or another recognizable object. |
+| `call_pidog()` | Request one head survey at PiDog’s station and wait for its acknowledgment. You can ask directly or make the call conditional, independently of logging a report. |
+| `snapshot()`, `wait()`, `finish()` | Look again now, stay parked until the next 30-second observation, or end the task. |
 
-**Exercise** Run `python3 lab/agent_mission.py --replay-intent APPROACH_AND_LOOK --scenario no-echo`. Confirm that the C++ guard holds. For a physical run, verify that the blue marker is visible in a chapter 11 photo and stop the browser stream to release the camera. Add `--hardware --arm --hat v4 --config course.conf --camera-unit 4` for the tested CAM/DISP1 connector. Use a single blue marker attached to a flat obstacle and verify the sonar can see that same obstacle.[^6]
+**Try a distance condition.** With the car parked, say “When the dragon is within 20 centimeters straight ahead, ask PiDog to look around.” Check the subject, `near` condition and `within_cm` in the plan. On hardware this requires a centered camera identification and the median of three front ultrasonic readings at or below 20 cm. That echo gives the distance to a reflecting surface. Leave a clear gap around the figure so a different object cannot supply the echo. A saved photo alone cannot establish distance. Each mission supports one visual subject, and travel follows the marked tape. [Condition checks](../lab/vision_agent.py) · [Ultrasonic readings](../lab/agent_mission.py)
 
-[^1]: [QNX llama.cpp codelab](https://qnx.github.io/codelabs/running-llama-cpp-qnx/index.html)
-[^2]: [QNX packages](https://repo.oss.qnx.com/8.0.3/extra/aarch64/)
-[^3]: [QNX ONNX Runtime packages](https://repo.oss.qnx.com/8.0.5/extra/aarch64/)
-[^4]: [NVIDIA TensorRT Edge-LLM for QNX](https://nvidia.github.io/TensorRT-Edge-LLM/0.11.0/user_guide/getting_started/installation.html)
-[^5]: [llama.cpp grammars](https://github.com/ggml-org/llama.cpp/blob/master/grammars/README.md)
-[^6]: [`lab/agent_mission.py` source](../lab/agent_mission.py)
+**Why two clocks?** The agent takes a picture immediately, after travel, or on request. While watching, it schedules the next picture 30 seconds from the last capture. If a decision crosses that time, it rechecks the view before acting. Meanwhile the native QNX controller wakes on a timer pulse every **100 milliseconds** during a driving segment. A pulse is a short kernel notification. The controller reads the floor and ultrasonic sensors again on each tick and stops on a missing echo, obstacle, cliff reading, ambiguous tape or missed deadline. The wheels stop before the next model request. [Pulse and feedback loop](../native/lab.cpp) · [Tape and sonar decisions](../native/control.cpp)
+
+### Move onto the marked path
+
+Measure the three downward-facing sensors over open air, black tape and bare floor as in chapter 5. Save the floor settings in your own configuration file. With the wheels parked, move the tape from under the center sensor to each outer sensor. The optional `turn_line_contrast` is the minimum difference in sensor counts between the darkest outer sensor and **each** of the other two. With that setting enabled, a clearly darker outer sensor commands a tighter turn. Broad curves give the front wheels room to steer. [Sensor check and floor configuration](../native/control.cpp)
+
+**How does PiCar find the tape after a sharp corner?** When all three sensors read bare floor, PiCar steers toward the last side that saw the tape and drives the two rear wheels in opposite directions. This pivots the front sensor bar across the floor. The front wheels and their grip affect where the chassis actually turns. If the first sweep finds no stripe in 1.5 seconds, the controller sweeps the other way. An outer sensor guides the pivot toward the stripe. When the center sensor finds it, the car stops the motors for one reading and checks again before driving forward. [Wheel control and tape decisions](../native/control.cpp)
+
+The search allows up to 45 control ticks in total. An unfinished search can extend a travel segment by at most 4.7 seconds. A cliff reading, missing echo, close obstacle or ambiguous stripe stops the car. The final line reports the number of turning ticks during recovery (`search_ticks`), confirmed returns to the line (`reacquired`), and the final sensor readings (`last_grayscale`). [QNX timer loop and stop report](../native/lab.cpp)
+
+Try these two sensor replays on the board. The first includes a gap after a right bend. Look for `reacquired=1`. The second supplies bare floor throughout. Look for `stop=tape search exhausted`. Both run with simulated motors. [Replay inputs](../native/sim_io.cpp) · [Native regression checks](../tests/test_native.cpp)
+
+```sh
+cd ~/picar-qnx
+./picar-native --scenario tape-gap track 0.65 40 0
+./picar-native --scenario bare-floor track 0.65 40 0
+```
+
+Start the agent with your measured configuration. Press Enter and say **“Navigate one checkpoint, then finish.”** Watch the wheels and check the reported left and right steering ticks. For a longer pass, say **“Patrol the forest and report any deer.”** In a watching exercise, say **“Stay parked and watch for a dragon.”** A budget limits the length of each task, and pressing Ctrl+C ends the session. To add the optional dog service, follow the [two-robot setup](stage-demo.md). [Agent and limits](../lab/vision_agent.py)
+
+```sh
+cd ~/picar-qnx
+python3 -u -m lab.vision_agent --hardware --hat v4 --config "$HOME/floor.conf"
+```
+
+**Checkpoint** In a parked Pi 5 benchmark, direct Qwen vision took about **8.6 seconds** to return a short answer for a 320 × 180 photo. It recognized the wooden deer and missed a Charizard close-up. Planning a tool call takes additional time. Try a recognizable whole-figure view and an empty scene before relying on either alert. [On-board results](compatibility.md)
+
 ## 14. Coordinate PiCar and PiDog over ROS 2
 
 > ### Learning outcomes
 >
 > - Trace a shared mission over the network from PiCar’s arrival to PiDog’s acknowledgment.
 > - Stop one participant during the exercise and verify how the other responds.
+
+To watch the physical robots collaborate, open the two-camera dashboard on your laptop. PiCar starts patrolling when it discovers PiDog. Watch for `call_pidog()` on PiCar’s card, then look at PiDog’s camera and inspection result. Each card also accepts a laptop microphone command while both agents stay online. [Dashboard setup](stage-demo.md#start-the-automatic-two-camera-demo) · [Agent objectives and patrol tools](../lab/orchard_patrol.py) · [Dashboard source](../lab/orchard_dashboard.py)
 
 Use **ROS 2 Jazzy with Fast DDS** between devices. It gives the agents a typed topic, discovery, explicit QoS, and tools for inspecting live traffic. Fast DDS carries those topics on the DDSI-RTPS wire protocol. QNX messages and pulses handle local I/O and timing. QNX POSIX Publish Subscribe fits state shared between local processes. Direct DDS fits systems that need DDS interoperability with a smaller application stack.[^1][^2][^3]
 
@@ -1060,7 +1185,14 @@ ros2 run qnx_robot_mission mission_peer pidog survey01
 ros2 run qnx_robot_mission mission_peer picar survey01
 ```
 
-PiDog publishes readiness. PiCar starts its local mission and publishes stand-off after its worker completes. PiDog starts a head survey and acknowledges completion. For a model-backed handoff, start the chapter 13 loopback model server on each board. The following commands use live inference with simulated motion.
+PiDog publishes readiness. PiCar starts its local mission and publishes stand-off after its worker completes. PiDog starts a head survey and acknowledges completion. The model-backed ROS exercise uses its original text-only workers on port 8081. In a separate SSH session on each board, start the small Qwen2.5 Instruct model below. The example exchanges a blue-marker mission using simulated motion. [Qwen2.5 0.5B model files](https://huggingface.co/Qwen/Qwen2.5-0.5B-Instruct-GGUF) ? [QNX installation guide](https://qnx.github.io/codelabs/running-llama-cpp-qnx/index.html)
+
+```sh
+sudo apk --no-cache add llama.cpp=0.0.9006-r1 llama-server=0.0.9006-r1
+curl -fL -O https://huggingface.co/Qwen/Qwen2.5-0.5B-Instruct-GGUF/resolve/main/qwen2.5-0.5b-instruct-q4_k_m.gguf
+export LD_LIBRARY_PATH="/usr/lib/llama.cpp${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+llama-server -m qwen2.5-0.5b-instruct-q4_k_m.gguf -ngl 0 --device BLAS -c 1024 -t 2 --host 127.0.0.1 --port 8081
+```
 
 **Sources** [`mission_peer.cpp`](../ros2/qnx_robot_mission/src/mission_peer.cpp) · [`lab/pidog_survey.py`](../lab/pidog_survey.py) · [`lab/agent_mission.py`](../lab/agent_mission.py)
 

@@ -25,15 +25,16 @@ static uint8_t clip_rgb(int scaled)
     return (uint8_t)((scaled + 128) / 256);
 }
 
+/* The Pi 5 image processor writes full-range BT.601 (JPEG) YCbCr. */
 static void nv12_row(uint8_t *row, const uint8_t *luma, const uint8_t *uv, unsigned width)
 {
     for (unsigned x = 0; x < width; ++x) {
-        const int y = 298 * ((int)luma[x] - 16);
+        const int y = 256 * (int)luma[x];
         const int u = (int)uv[x & ~1u] - 128;
         const int v = (int)uv[(x & ~1u) + 1] - 128;
-        row[3 * x] = clip_rgb(y + 409 * v);
-        row[3 * x + 1] = clip_rgb(y - 100 * u - 208 * v);
-        row[3 * x + 2] = clip_rgb(y + 516 * u);
+        row[3 * x] = clip_rgb(y + 359 * v);
+        row[3 * x + 1] = clip_rgb(y - 88 * u - 183 * v);
+        row[3 * x + 2] = clip_rgb(y + 454 * u);
     }
 }
 

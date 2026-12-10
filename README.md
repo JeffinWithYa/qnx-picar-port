@@ -146,9 +146,15 @@ python3 -m qnx_picar --hat v5 follow-line --seconds 0.4
 The native and Python CLIs default to simulated hardware. CI exercises
 both HAT versions, stop paths, and the replayed mission. The QNX workflow
 cross-compiles the controller and transport helpers on a licensed SDP runner.
-GitHub Pages tests the browser lessons before publishing. Chapter 13 runs
-inference on the Pi. Chapter 14 builds the typed ROS 2 nodes on QNX. Use
+GitHub Pages tests the browser lessons before publishing. In chapter 13,
+Whisper Tiny English transcribes the command. Qwen3.5-0.8B infers which actions
+the operator wants and under what conditions. It inspects a PiCar snapshot for
+the requested subject and reads each tool result before choosing the next call.
+The native controller steers along the tape and checks the floor and sonar.
+Chapter 14 builds the typed ROS 2 nodes on QNX. Use
 the [codelab](docs/codelab.md) for packages and commands.
+For two consecutive spoken missions with the same PiCar coordinator and PiDog
+station, follow the [voice-to-vision demo](docs/stage-demo.md).
 
 ## Upstream and license
 

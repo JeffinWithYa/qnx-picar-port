@@ -131,7 +131,7 @@ def record_wav(output, seconds=3):
     return output
 
 
-def record_usb_mic(output, seconds=3):
+def record_usb_mic(output, seconds=3, *, privileged=False):
     """Capture from the tested USB microphone through QNX's USB driver API."""
     if not 1 <= seconds <= 300 or int(seconds) != seconds:
         raise ValueError("recording duration must be an integer from 1 to 300 seconds")
@@ -139,7 +139,10 @@ def record_usb_mic(output, seconds=3):
     helper = helper_path("PICAR_USB_MIC", "picar-usb-mic")
     with tempfile.TemporaryDirectory(dir=output.parent, prefix=".picar-mic-") as directory:
         temporary = Path(directory) / "mic.wav"
-        subprocess.run([helper, str(int(seconds)), str(temporary)], check=True, timeout=seconds + 10)
+        command = [helper, str(int(seconds)), str(temporary)]
+        if privileged:
+            command = ["sudo", "-n", *command]
+        subprocess.run(command, check=True, timeout=seconds + 10)
         try:
             with wave.open(os.fspath(temporary), "rb") as wav:
                 if wav.getparams()[:4] != (1, 2, 48_000, seconds * 48_000):

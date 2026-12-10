@@ -1,28 +1,43 @@
-# 13. Give the PiCar a local LLM mission
+# 13. Give the PiCar a local voice-to-vision mission
 
-> **Learning outcomes**
+> ### Learning outcomes
 >
-> - Give PiCar a plain-language task through a language model running on the Pi.
-> - Use repeatable examples to show how the car checks visibility and distance before allowing motion.
+> - Trace one spoken task through the microphone, the camera and Qwen.
+> - Explain how one task can trigger several functions in sequence.
+> - Show which decisions the QNX controller makes while the car is moving.
 
-[All PiCar presenter scripts](../picar-presenter-script.md)
+[All PiCar presenter scripts](../picar-presenter-script.md) · [Chapter 13 commands](../../docs/codelab.md#13-give-the-picar-a-local-llm-mission)
 
-**On screen**
+### Open with the actual spoken task
 
-Draw `frame → C++ detector → Python intent selection → C++ bounded approach → stand-off → pan`. Show the published model file and the lesson’s pinned package commands, the two SSH sessions, `perception.cpp` and `agent_mission.py`. Label marker fixture, hidden marker, no-echo replay and optional physical run in the edits. [Lesson 13](../../docs/codelab.md#13-give-the-picar-a-local-llm-mission) · [Detector](../../native/perception.cpp) · [Mission adapter](../../lab/agent_mission.py)
+**Show** the car at the start of the tape. Put a deer figurine where the camera can see its whole outline. Frame the terminal beside the course. For a first take, use preview mode.
 
-**Say**
+**Say** “I’m going to give PiCar a task with a condition. Patrol the forest. If you see a deer, report it and call PiDog. I’ll leave the processes running and change the task with my voice on the second take.”
 
-> For the next demo I’m going to give the car an instruction in words. A large language model, or LLM, is software trained to work with language. Here I give it a limited job. Read the instruction and choose one of three actions we’ve already written. The controller we tested in the previous lesson still checks how and when the car can move.
->
-> I install the QNX builds of `llama.cpp` and `llama-server` for this Pi with `apk`, the package installer. The downloaded Qwen model comes in a file that holds what the model learned during training, along with instructions the software uses to load it. That file format is called GGUF. The server runs the model on the Pi’s processor. The codelab sets `LD_LIBRARY_PATH` so QNX can find the extra libraries the server needs.
->
-> The server listens on `127.0.0.1:8081`. `127.0.0.1` is the loopback address, meaning this machine talking to itself. `8081` is the port, the number that selects which program receives the request. We use the same protocol a browser uses to talk to a web service, called HTTP, to send the instruction. Running the model to get an answer is called inference. I can open the terminal over SSH while the model request and reply stay on the Pi.
->
-> Start with a test image of a blue marker. The C++ detector counts pixels that are blue enough. Where those pixels appear tells us whether the marker is left, right or near the middle of the picture. The Python program tells the model whether it found the marker and passes along my instruction. The rule for the answer’s format, called a grammar, limits the output to one digit. Each digit selects one of the actions I wrote ahead of time. The car can stay put, look around, or approach and then look around. When there’s no marker, the program takes away the approach choice.
->
-> Watch what happens after the answer. If the car is supposed to approach, it checks a fresh image and asks the native controller to drive for up to three quarters of a second. The code can repeat that up to four times. The same QNX timer and distance checks we used earlier still apply. Stand-off means coming to a stop with space between the car and the target. Our code lets the camera look around only after the distance check reports that stop. If the marker disappears, the echo is missing or the run uses up its time, it holds.
->
-> I’ll show the marker and missing-marker tests before trying the full run. I can also supply a fixed decision and test the missing-echo stop without running the model. Then, if I’m doing the hardware take, I close the browser capture and check that both the camera and the sonar can see the same target. I’ll show the model’s choice, the stop in the terminal and the actual camera movement. The Python and server parts could work the same way on Linux. The camera, timer and hardware calls inside the controller are the pieces we built for QNX.
+**Show** the microphone cue and the actual transcript. “This microphone measures sound. Whisper Tiny turns the audio samples into words on the Raspberry Pi. You can read exactly what the car heard. Qwen is a separate model on the same board. It can read the task and look at the camera image.” [Microphone helper](../../native/usb_mic.c) · [Speech client](../../lab/stage_voice.py)
 
-[QNX llama.cpp package and CPU guide](https://qnx.github.io/codelabs/running-llama-cpp-qnx/index.html)
+### Show what the car saw
+
+**Show** the diagram, then the view from camera unit 4. “When a camera frame is ready, the QNX camera service notifies our helper with a pulse. A pulse is a small kernel notification. The helper borrows the frame, copies the pixels and returns the buffer. Python shrinks the image and encodes it as a JPEG. The vision projector turns features from that picture into input Qwen understands. Watch for the actual camera label.” [Camera helper](../../native/snapshot.c) · [Snapshot and observation](../../lab/vision_agent.py)
+
+**Say** “On our Pi 5, the model took about 8.6 seconds to answer a short question about a saved photo. One wooden deer was recognized. One close-up of Charizard was missed. That timing covers the image question. The next line on screen measures the separate tool decision. If the image is unclear I can change the viewing angle and test it again.” [Benchmark conditions](../../docs/compatibility.md)
+
+### Follow the calls and their replies
+
+**Show** the Qwen tool line and its result together. “A tool is an ordinary function with a name and a specific job. Qwen asks for one of the functions the car currently offers. Python checks the request and runs it. The reply carries the ID of that call. Qwen reads the reply and chooses what to do next.”
+
+**Show** the transcript alongside **Qwen interpreted**. “I said ‘Let the station know if a deer comes into view.’ Qwen has to work out who should respond and what has to be true first. Here I expect the subject to be deer, the condition to be visible and the action to be a station call. Now I’ll keep the same photo and ask it to tell *me* if the lane is *clear* of deer. Watch which parts of the interpretation change.” Give the actual camera answer. Point to the tool name when it runs, or the unmet condition when the robot stays parked. [Mission interpreter and tool loop](../../lab/vision_agent.py)
+
+**Say** “PiDog’s reply means it completed a head sweep at its station. If I add a distance to the instruction, there’s another piece of evidence to show. The camera identifies what’s straight ahead and the ultrasonic sensor measures how far away the echo is. A photo on its own can’t tell us we crossed 20 centimeters.” [PiDog service and acknowledgment](../../lab/stage_peer.py) · [Range sampling](../../lab/agent_mission.py)
+
+### Explain the turn at floor level
+
+**Show** the three downward-facing sensors and the rear wheels. “Watch what happens when the front sensors lose the tape. One rear wheel turns forward and the other backward, swinging the front sensors across the floor. When an outer sensor sees the stripe, the controller keeps turning until the center sensor sees it. It pauses there and checks again. If the tape is still under the center sensor, it resumes forward travel. If the search runs out of time, the motors stop.” Show `search_ticks`, `reacquired`, and `last_grayscale` alongside the floor footage.
+
+**Say** “The decision to patrol came from Qwen. During travel a QNX timer wakes the control thread every tenth of a second. The thread checks the floor and the forward ultrasonic echo before updating the motors. Each segment ends by commanding zero motor duty. Now we can spend seconds looking at another photo with the car parked.” Point to the controller’s stop reason and the left and right tick counts. [Steering rules](../../native/control.cpp) · [Feedback loop](../../native/lab.cpp)
+
+### Change the mission without restarting
+
+**Show** the return to standby. Move the deer aside and put the dragon in view. Cue the microphone again. **Say to PiCar** “Watch for a dragon. If you see one, alert me and call PiDog.”
+
+**Say to camera** “A watching task takes an image now and can wait until the next 30-second check. The same agent, camera and station serve both tasks. The useful evidence is the chain you just saw: what I said, what the model saw, which functions it requested, and what each function actually returned.” [Continuous two-robot setup](../../docs/stage-demo.md)

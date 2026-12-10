@@ -4,6 +4,7 @@
 
 #include <assert.h>
 #include <errno.h>
+#include <math.h>
 #include <stdio.h>
 
 struct fake_camera {
@@ -11,12 +12,6 @@ struct fake_camera {
     unsigned writes;
     int failed_read;
     int failed_write;
-    int open_group;
-    struct {
-        uint16_t reg;
-        uint8_t value;
-    } pending[2][3];
-    unsigned count[2];
 };
 
 static int read_reg(void *context, uint16_t reg, uint8_t *value)
@@ -32,37 +27,8 @@ static int write_reg(void *context, uint16_t reg, uint8_t value)
     struct fake_camera *sensor = context;
     ++sensor->writes;
     if (reg == sensor->failed_write) return EIO;
-    if (reg == 0x3208) {
-        unsigned group = value & 0x0f;
-        assert(group < 2);
-        switch (value >> 4) {
-        case 0:
-            sensor->open_group = (int)group;
-            sensor->count[group] = 0;
-            break;
-        case 1:
-            assert(sensor->open_group == (int)group);
-            sensor->open_group = -1;
-            break;
-        case 10:
-            assert(sensor->open_group == -1);
-            for (unsigned i = 0; i < sensor->count[group]; ++i) {
-                sensor->regs[sensor->pending[group][i].reg] = sensor->pending[group][i].value;
-            }
-            break;
-        default:
-            assert(0);
-        }
-        return 0;
-    }
-    if (sensor->open_group >= 0) {
-        unsigned group = (unsigned)sensor->open_group;
-        unsigned i = sensor->count[group]++;
-        assert(i < 3);
-        sensor->pending[group][i].reg = reg;
-        sensor->pending[group][i].value = value;
-        return 0;
-    }
+    /* Group hold drops a queued exposure group when a gain group follows. */
+    assert(reg != 0x3208);
     sensor->regs[reg] = value;
     return 0;
 }
@@ -74,7 +40,7 @@ static unsigned word(const struct fake_camera *sensor, uint16_t reg)
 
 int main(void)
 {
-    struct fake_camera sensor = {.failed_read = -1, .failed_write = -1, .open_group = -1};
+    struct fake_camera sensor = {.failed_read = -1, .failed_write = -1};
     struct ov5647_bus bus = {&sensor, read_reg, write_reg};
 
     assert(ov5647_configure(&bus) == ENODEV);
@@ -104,14 +70,13 @@ int main(void)
     assert(sensor.regs[0x4800] == 0x24 && sensor.regs[0x0100] == 1);
     assert(sensor.regs[0x3503] == 0);
 
-    /* A failed multi-byte update must neither change the live value nor
-     * switch off the existing automatic control. Preserve the VTS and gain
-     * delay bits through every transition.
+    /* A failed update must not switch off the existing automatic control.
+     * Preserve the VTS and gain delay bits through every transition.
      */
     sensor.regs[0x3503] = 0x24;
     sensor.failed_write = 0x3502;
     assert(ov5647_set_exposure_us(&bus, 10000) == EIO);
-    assert(word(&sensor, 0x3501) == 0 && sensor.regs[0x3503] == 0x24);
+    assert(sensor.regs[0x3503] == 0x24);
     sensor.failed_write = -1;
     assert(ov5647_set_exposure_us(&bus, OV5647_EXPOSURE_MIN_US) == 0);
     assert(word(&sensor, 0x3501) == (4 << 4));
@@ -121,12 +86,38 @@ int main(void)
     assert(word(&sensor, 0x3501) == (1195 << 4) && sensor.regs[0x3503] == 0x25);
     assert(ov5647_set_gain16(&bus, OV5647_GAIN_MAX16) == 0);
     assert(word(&sensor, 0x350a) == 1023 && sensor.regs[0x3503] == 0x27);
+    assert(word(&sensor, 0x3501) == (1195 << 4));
     assert(ov5647_set_manual_controls(&bus, false, true) == 0 && sensor.regs[0x3503] == 0x26);
     assert(ov5647_set_manual_controls(&bus, false, false) == 0 && sensor.regs[0x3503] == 0x24);
     unsigned writes = sensor.writes;
     assert(ov5647_set_gain16(&bus, 15) == ERANGE && ov5647_set_gain16(&bus, 1024) == ERANGE);
     assert(ov5647_set_exposure_us(&bus, 0) == ERANGE);
+    assert(ov5647_set_total_exposure(&bus, OV5647_EXPOSURE_MIN_US - 1) == ERANGE);
+    assert(ov5647_set_total_exposure(&bus, OV5647_TOTAL_EXPOSURE_MAX_US * 1.01) == ERANGE);
+    assert(ov5647_set_total_exposure(&bus, NAN) == ERANGE);
     assert(ov5647_set_exposure_us(&bus, UINT32_MAX) == ERANGE && sensor.writes == writes);
+
+    /* Integration time covers the total before analogue gain rises. */
+    assert(ov5647_set_total_exposure(&bus, OV5647_EXPOSURE_MIN_US) == 0);
+    assert(word(&sensor, 0x3501) == (4 << 4) && word(&sensor, 0x350a) == 16);
+    assert(ov5647_set_total_exposure(&bus, 10000) == 0);
+    assert(word(&sensor, 0x3501) == (360 << 4) && word(&sensor, 0x350a) == 16);
+    assert(ov5647_set_total_exposure(&bus, 50000) == 0);
+    assert(word(&sensor, 0x3501) == (1151 << 4) && word(&sensor, 0x350a) == 25);
+    assert(ov5647_set_total_exposure(&bus, OV5647_TOTAL_EXPOSURE_MAX_US) == 0);
+    assert(word(&sensor, 0x3501) == (1195 << 4) && word(&sensor, 0x350a) == OV5647_AUTO_GAIN_MAX16);
+
+    /* Apply a correction, then wait four frames for the ISP to measure it. */
+    struct ov5647_exposure loop = {20000, 0};
+    assert(!ov5647_exposure_step(&loop, 1.02) && loop.total_us == 20000);
+    assert(ov5647_exposure_step(&loop, 2.0) && loop.total_us == 40000);
+    ov5647_exposure_applied(&loop);
+    for (int frame = 0; frame < 4; ++frame) assert(!ov5647_exposure_step(&loop, 2.0));
+    assert(ov5647_exposure_step(&loop, 0.25) && loop.total_us == 10000);
+    assert(!ov5647_exposure_step(&loop, 0.0) && !ov5647_exposure_step(&loop, NAN));
+    assert(ov5647_exposure_step(&loop, 1e9) && loop.total_us == OV5647_TOTAL_EXPOSURE_MAX_US);
+    assert(!ov5647_exposure_step(&loop, 2.0));
+    assert(ov5647_exposure_step(&loop, 1e-9) && loop.total_us == OV5647_EXPOSURE_MIN_US);
     /* The standby command must still run if disabling the clock fails. */
     sensor.failed_write = 0x4800;
     assert(ov5647_stop(&bus) == EIO);

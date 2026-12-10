@@ -127,6 +127,10 @@ int Ov5647Link::start()
                      read_reg(receiver_, ch0_control), read_reg(receiver_, ch0_frame_size), data);
         return ENOTSUP;
     }
+    // The platform loads the stock range whenever it arms the receiver. The
+    // sensor range without our adjustment is left from a service that exited
+    // mid-stream, so wait for this stream's arming.
+    if (data == sensor_range && !adjusted_) return EAGAIN;
     if (data == stock_range) {
         select_range(sensor_range);
         adjusted_ = true;

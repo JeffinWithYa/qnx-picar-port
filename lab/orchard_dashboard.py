@@ -1,0 +1,180 @@
+"""Serve the two QNX agents to a laptop browser through local SSH forwards."""
+
+import argparse
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import io
+import json
+from pathlib import Path
+import subprocess
+import time
+from urllib.error import HTTPError
+from urllib.request import Request, urlopen
+import wave
+
+from lab.stage_voice import recognize
+
+ASSETS = Path(__file__).with_name("orchard_web")
+PORTS = {"picar": 18735, "pidog": 18740}
+FORMATS = {"index.html": "text/html", "style.css": "text/css", "app.js": "text/javascript",
+           "microphone.js": "text/javascript"}
+
+
+class Dashboard(BaseHTTPRequestHandler):
+    def log_message(self, *_):
+        pass
+
+    def valid_host(self):
+        return self.headers.get("Host") in {f"127.0.0.1:{self.server.server_port}",
+                                            f"localhost:{self.server.server_port}"}
+
+    def reply(self, content, media="application/json", status=200):
+        self.send_response(status)
+        self.send_header("Content-Type", media)
+        self.send_header("Content-Length", str(len(content)))
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.end_headers()
+        self.wfile.write(content)
+
+    def endpoint(self):
+        parts = self.path.strip("/").split("/")
+        if len(parts) == 3 and parts[0] == "api" and parts[1] in PORTS:
+            return parts[1], parts[2]
+        return None, None
+
+    def do_GET(self):
+        if not self.valid_host():
+            self.send_error(403)
+            return
+        name = self.path.lstrip("/") or "index.html"
+        if name in FORMATS:
+            self.reply((ASSETS/name).read_bytes(), FORMATS[name]+"; charset=utf-8")
+            return
+        robot, route = self.endpoint()
+        if route not in {"state", "stream.mjpg"}:
+            self.send_error(404)
+            return
+        try:
+            response = urlopen(f"http://127.0.0.1:{PORTS[robot]}/{route}", timeout=6)
+        except OSError:
+            self.reply(b'{"error":"Robot disconnected"}', status=503)
+            return
+        try:
+            with response:
+                if route == "state":
+                    self.reply(response.read(200000))
+                    return
+                self.send_response(200)
+                self.send_header("Content-Type", response.headers["Content-Type"])
+                self.send_header("Cache-Control", "no-store")
+                self.end_headers()
+                while chunk := response.read1(65536):
+                    self.wfile.write(chunk)
+        except OSError:
+            self.close_connection = True
+
+    def do_POST(self):
+        origin = self.headers.get("Origin")
+        if (not self.valid_host() or self.headers.get("X-Orchard-Command") != "1"
+                or (origin and origin != "http://"+self.headers["Host"])):
+            self.send_error(403)
+            return
+        robot, route = self.endpoint()
+        if route not in {"voice", "command", "mode", "manual"}:
+            self.send_error(404)
+            return
+        try:
+            size = int(self.headers.get("Content-Length", 0))
+            if not 1 <= size <= (650000 if route == "voice" else 2048):
+                raise ValueError("Command too large or empty")
+            data = self.rfile.read(size)
+            if route == "voice":
+                with wave.open(io.BytesIO(data)) as wav:
+                    if (wav.getparams()[:3] != (1, 2, 16000) or not 2400 <= wav.getnframes() <= 320000
+                            or len(wav.readframes(wav.getnframes())) != wav.getnframes()*2):
+                        raise ValueError("Expected up to 20 seconds of mono 16 kHz PCM")
+                words = " ".join(recognize(data, 18784).split())
+                if words.casefold().strip(" .[]()") in {"blank_audio", "silence", "music"}:
+                    raise ValueError("No speech heard")
+            elif route == "command":
+                words = json.loads(data)["text"].strip()
+            if route in {"voice", "command"}:
+                if not words or len(words) > 320 or not words.isprintable():
+                    raise ValueError("No usable command")
+                route = "command"
+                data = json.dumps({"text": words}).encode()
+            req = Request(f"http://127.0.0.1:{PORTS[robot]}/{route}", data,
+                          {"Content-Type":"application/json", "X-Orchard-Command":"1"})
+            with urlopen(req, timeout=4) as reply:
+                result = json.load(reply)
+            if not result.get("accepted"):
+                self.reply(json.dumps({"error": result.get("error") or "Command rejected"}).encode(), status=409)
+                return
+            result["robot"] = robot
+            if route == "command":
+                result["text"] = words
+            self.reply(json.dumps(result).encode())
+        except (ValueError, KeyError, TypeError, AttributeError, EOFError, wave.Error) as exc:
+            self.reply(json.dumps({"error":str(exc)}).encode(), status=400)
+        except HTTPError as exc:
+            with exc:
+                message = "Robot rejected the request"
+                if exc.headers.get_content_type() == "application/json":
+                    try:
+                        message = json.loads(exc.read(4096))["error"]
+                    except (ValueError, KeyError, TypeError):
+                        pass
+            self.reply(json.dumps({"error": message}).encode(), status=exc.code)
+        except OSError as exc:
+            self.reply(json.dumps({"error":str(exc)}).encode(), status=503)
+
+
+class DashboardServer(ThreadingHTTPServer):
+    def __init__(self, address, hosts):
+        self.hosts = hosts
+        self.tunnels = {}
+        self.retry_after = {}
+        super().__init__(address, Dashboard)
+
+    def service_actions(self):
+        # serve_forever calls this between requests even when no browser is open.
+        # Each board can reboot or disappear independently.
+        now = time.monotonic()
+        for robot, host in self.hosts.items():
+            tunnel = self.tunnels.get(robot)
+            if tunnel is not None and tunnel.poll() is None:
+                continue
+            if now < self.retry_after.get(robot, 0):
+                continue
+            self.retry_after[robot] = now + 8
+            cmd = ["ssh","-NT","-o","BatchMode=yes","-o","ExitOnForwardFailure=yes",
+                   "-o","ConnectTimeout=4","-o","MACs=hmac-sha2-256",
+                   "-o","ServerAliveInterval=10","-o","ServerAliveCountMax=3",
+                   "-L",f"127.0.0.1:{PORTS[robot]}:127.0.0.1:8766"]
+            if robot == "picar":
+                cmd += ["-L","127.0.0.1:18784:127.0.0.1:8084"]
+            self.tunnels[robot] = subprocess.Popen(cmd+["--",host], stdin=subprocess.DEVNULL,
+                                                   creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+
+    def server_close(self):
+        for tunnel in self.tunnels.values():
+            if tunnel.poll() is None:
+                tunnel.terminate()
+            tunnel.wait()
+        super().server_close()
+
+
+def main():
+    p = argparse.ArgumentParser(description=__doc__)
+    p.add_argument("--picar", default="qnxuser@192.168.2.35")
+    p.add_argument("--pidog", default="qnxuser@192.168.2.40")
+    p.add_argument("--port", type=int, default=8765)
+    args = p.parse_args()
+    with DashboardServer(("127.0.0.1", args.port), {"picar": args.picar, "pidog": args.pidog}) as server:
+        server.service_actions()
+        print(f"Orchard dashboard: http://127.0.0.1:{args.port}/", flush=True)
+        server.serve_forever()
+
+
+if __name__ == "__main__":
+    main()

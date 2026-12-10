@@ -15,6 +15,14 @@ public:
         if (size == 3 && bytes[0] >= 0x13 && bytes[0] <= 0x17) {
             constexpr std::array<unsigned, 5> readings{2550, 780, 2570, 0, 3200};
             selected_ = readings[0x17 - bytes[0]];
+            const unsigned channel = 0x17 - bytes[0];
+            if (channel < 3 && (scenario_ == "tape-gap" || scenario_ == "bare-floor")) {
+                // A right edge, bare floor, then two center hits.
+                // The bare-floor case never returns tape.
+                const bool edge = samples_ == 1 && channel == 2;
+                const bool centered = samples_ >= 12 && channel == 1;
+                selected_ = scenario_ == "tape-gap" && (edge || centered) ? 780 : 2500;
+            }
             if (scenario_ == "cliff" && bytes[0] == 0x17) {
                 selected_ = 380;
             }
@@ -36,7 +44,8 @@ public:
         if (scenario_ == "no-echo") {
             return std::nullopt;
         }
-        if (scenario_ == "obstacle" && ++samples_ >= 4) {
+        ++samples_;
+        if (scenario_ == "obstacle" && samples_ >= 4) {
             return 20.0;
         }
         return 85.0;
@@ -53,8 +62,9 @@ private:
 std::unique_ptr<Io> simulated_io(std::string scenario)
 {
     if (scenario != "clear" && scenario != "obstacle" && scenario != "cliff"
+        && scenario != "tape-gap" && scenario != "bare-floor"
         && scenario != "no-echo") {
-        throw std::invalid_argument("scenario must be clear, obstacle, cliff, or no-echo");
+        throw std::invalid_argument("unknown scenario; use clear, obstacle, cliff, no-echo, tape-gap or bare-floor");
     }
     return std::make_unique<SimIo>(std::move(scenario));
 }

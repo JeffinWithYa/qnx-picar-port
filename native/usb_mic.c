@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: MIT */
 #include <errno.h>
 #include <semaphore.h>
+#include <signal.h>
 #include <stdatomic.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -223,17 +224,24 @@ static int capture(struct usbd_device *device, unsigned seconds, const char *pat
     struct usbd_pipe *pipe = NULL;
     status = open_input(device, &pipe);
     if (status == 0) {
-        FILE *file = fopen(path, "wbx");
+        const int stream = strcmp(path, "-") == 0;
+        FILE *file = stream ? stdout : fopen(path, "wbx");
         if (!file) {
             status = errno;
             usbd_close_pipe(pipe);
         } else {
+            if (stream) {
+                /* Finish the USB cleanup when the speech endpoint closes the pipe. */
+                signal(SIGPIPE, SIG_IGN);
+            }
             status = record(pipe, file, seconds);
             if (fclose(file) != 0 && status == 0) {
                 status = errno;
             }
-            if (status) {
+            if (status && !stream) {
                 remove(path);
+            } else if (stream && status == EIO && errno == EPIPE) {
+                status = 0;
             }
         }
     }
@@ -246,7 +254,7 @@ int main(int argc, char **argv)
     char *end = NULL;
     const long seconds = argc == 3 ? strtol(argv[1], &end, 10) : 0;
     if (!end || *end || seconds < 1 || seconds > 300) {
-        fprintf(stderr, "usage: picar-usb-mic SECONDS OUTPUT.wav\n");
+        fprintf(stderr, "usage: picar-usb-mic SECONDS OUTPUT.wav|-\n");
         return EXIT_FAILURE;
     }
     if (sem_init(&device_ready, 0, 0) < 0) {

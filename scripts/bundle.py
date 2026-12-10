@@ -29,15 +29,20 @@ def bundle(output, native=None, camera=None, archive=None, usb_mic=None, control
             copytree(ROOT / package, staged / package, ignore=ignore_patterns("__pycache__"))
         lab = staged / "lab"
         lab.mkdir()
-        for script in ("agent_mission.py", "pidog_survey.py"):
+        for script in ("agent_mission.py", "voice_mission.py", "mission_vision.py", "pidog_survey.py",
+                       "stage_demo.py", "stage_peer.py", "stage_voice.py", "stage_vision.py", "vision_agent.py",
+                       "orchard_patrol.py", "orchard_station.py", "orchard_console.py", "orchard_node.py",
+                       "orchard_dashboard.py", "orchard_picar.py", "orchard_camera.py", "finish_test.py"):
             copy2(ROOT / "lab" / script, lab)
         copytree(ROOT / "ros2", staged / "ros2")
+        copytree(ROOT / "lab/orchard_web", lab / "orchard_web")
         copy2(ROOT / "LICENSE", staged / "LICENSE")
         if native:
             copy2(native, staged / "libpicar-qnx.so")
         if camera_plugin:
             copy2(camera_plugin, staged / "libov5647_external_camera.so")
             copy2(ROOT / "scripts/configure_ov5647.py", staged / "configure_ov5647.py")
+            copy2(ROOT / "config/rpi5_algorithm_ov5647.json", staged / "rpi5_algorithm_ov5647.json")
             copytree(ROOT / "LICENSES", staged / "LICENSES")
         for source, name in ((controller, "picar-native"), (camera, "picar-snapshot"),
                              (usb_mic, "picar-usb-mic")):

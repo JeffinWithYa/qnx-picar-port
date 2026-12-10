@@ -19,6 +19,10 @@ extern "C" {
 #define OV5647_EXPOSURE_MAX_US 33231U
 #define OV5647_GAIN_MIN16 16U
 #define OV5647_GAIN_MAX16 1023U
+/* Automatic exposure stops at 8x analogue gain, the tuning's normal mode limit. */
+#define OV5647_AUTO_GAIN_MAX16 128U
+#define OV5647_TOTAL_EXPOSURE_MAX_US \
+    ((double)OV5647_EXPOSURE_MAX_US * OV5647_AUTO_GAIN_MAX16 / OV5647_GAIN_MIN16)
 
 /* The camera uses 16-bit register addresses (MSB first) and 8-bit data.
  * The caller owns power, bus serialization and CSI receiver configuration.
@@ -45,6 +49,20 @@ int ov5647_set_manual_controls(const struct ov5647_bus *bus,
                                bool manual_exposure, bool manual_gain);
 int ov5647_set_exposure_us(const struct ov5647_bus *bus, uint32_t microseconds);
 int ov5647_set_gain16(const struct ov5647_bus *bus, uint16_t gain16);
+/* Set integration time x analogue gain, using the lowest gain that reaches it. */
+int ov5647_set_total_exposure(const struct ov5647_bus *bus, double total_us);
+
+/* Closed-loop exposure for an ISP that reports, for each frame, the factor
+ * by which that frame's total exposure should change.
+ */
+struct ov5647_exposure {
+    double total_us;  /* integration time x analogue gain to apply */
+    unsigned wait;    /* frames before the ISP measures total_us */
+};
+/* Call after the sensor is set to total_us. */
+void ov5647_exposure_applied(struct ov5647_exposure *loop);
+/* Fold in one frame's correction. Return true when total_us changed. */
+bool ov5647_exposure_step(struct ov5647_exposure *loop, double correction);
 
 #ifdef __cplusplus
 }

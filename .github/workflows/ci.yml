@@ -44,6 +44,12 @@ jobs:
         run: |
           make test-native
           ./build/picar-native-host --scenario obstacle follow 0.75 | grep 'stop=obstacle updates=3'
+          ./build/picar-native-host --scenario clear donut 100 | grep -E 'stop=time budget updates=(18|19|20) '
+          ./build/picar-native-host --scenario clear donut 100 1.25 | grep -E 'stop=time budget updates=(11|12) '
+          ./build/picar-native-host --scenario obstacle donut 100 12 | grep 'stop=obstacle updates=3 '
+          for seconds in 0.99 12.01 nan; do
+            if ./build/picar-native-host --scenario clear donut 100 "$seconds"; then exit 1; fi
+          done
           python lab/agent_mission.py --controller build/picar-native-host --replay-intent APPROACH_AND_LOOK
           if python lab/agent_mission.py --controller build/picar-native-host --replay-intent APPROACH_AND_LOOK --scenario no-echo; then
             exit 1

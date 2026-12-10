@@ -21,7 +21,10 @@ class CameraBundleTest(unittest.TestCase):
                                  plugin.read_bytes())
                 self.assertEqual(files.extractfile("picar-qnx/configure_ov5647.py").read(),
                                  (ROOT / "scripts/configure_ov5647.py").read_bytes())
-                for name in ("LICENSE", "LICENSES/Apache-2.0.txt", "LICENSES/OV5647-NOTICE.txt"):
+                self.assertEqual(files.extractfile("picar-qnx/rpi5_algorithm_ov5647.json").read(),
+                                 (ROOT / "config/rpi5_algorithm_ov5647.json").read_bytes())
+                for name in ("LICENSE", "LICENSES/Apache-2.0.txt", "LICENSES/BSD-2-Clause.txt",
+                             "LICENSES/OV5647-NOTICE.txt"):
                     self.assertEqual(files.extractfile(f"picar-qnx/{name}").read(),
                                      (ROOT / name).read_bytes())
             basic = bundle(work / "without-camera")

@@ -39,9 +39,12 @@ delivered NV12 frames and the native client converted them to RGB PPM.
 After a reboot, two independent opens produced different 1536×864 stills.
 The sensor mode targets 30 fps. The loopback MJPEG client received
 100 distinct JPEGs in 4.23 seconds (about 23 fps). Wi-Fi delivery and
-browser decoding add to this cost. The low-light bench scene showed a
-red cast and visible noise. A calibrated white balance and color chart
-measurement remain open for color-sensitive vision tasks.
+browser decoding add to this cost. Without OV5647 tuning, the low-light
+bench scene showed a red cast and visible noise. With the tuning in
+`config/rpi5_algorithm_ov5647.json` and the plugin's exposure loop, a
+white board in indoor light read within 5% of green in red and 8% in
+blue. A color chart measurement remains open for color-sensitive vision
+tasks.
 [Camera setup and driver walkthrough](codelab.md#11-follow-camera-data-through-qnx-pulses) · [QNX Quick Start camera configuration](https://qnx.com/developers/docs/qnxeverywhere/com.qnx.doc.target_images/topic/qsti/next-steps.html#camera)
 
 `aplay -l` and `arecord -l` listed no PCM devices even though the
@@ -80,6 +83,59 @@ the battery, all three grayscale channels, and ultrasonic range through
 the QNX resource managers. The V4 bench program issued bounded forward
 and reverse pulses, steering and gimbal commands, and explicit zero duty.
 Both HAT profiles and the stop paths also have host tests.
+
+The earlier template-matching voice demo ran Whisper Tiny English, OpenCV 4.12 and Qwen3.5-0.8B on the 8 GB QNX
+Pi 5 with the V4 HAT. Three stationary replays of a six-second real microphone recording and
+physical camera views selected the forward tree. Time from the end of recording through visual
+confirmation was 15.66 seconds with an empty planner prompt cache and 12.11 and 12.55 seconds on
+identical repeats. A live preview with a dark camera image heard the command, swept the head and
+held. The CPU-only Qwen planner also selected right for Charizard in a two-object action menu and left when we supplied a left bearing for the figure. Those two checks used text instructions. The OpenCV tests checked a moved reference, two copies of an object and a dark frame.
+[Voice and vision module](codelab.md#13-give-the-picar-a-local-llm-mission)
+
+We also tested giving Qwen3.5-0.8B the camera image directly on this Pi. A separate CPU-only
+`llama-server` (build 9006, three inference threads) loaded the same four-bit language model
+and its matching F16 vision projector in 10.75 seconds. With the server ready, we sent three
+different 320 × 180 JPEGs from the orchard rehearsal. Each request asked which figurine was
+visible and allowed the same three answers. The deer photo returned **DEER** in 8.61 seconds,
+the Charizard close-up returned **NEITHER** in 8.61 seconds, and the tree-lined lane returned
+**NEITHER** in 8.62 seconds. Each reply used three output tokens and zero cached prompt tokens.
+On the lane photo the server logged 4.49 seconds for the image portion of the request. The
+8.62-second measurement runs from submitting the prepared photo through receiving the answer.
+Camera capture, speech and motor control were outside this test. [Matching model and projector files](https://huggingface.co/unsloth/Qwen3.5-0.8B-GGUF/tree/6ab461498e2023f6e3c1baea90a8f0fe38ab64d0)
+
+In the tool-calling demo, PiCar heard “Patrol the forest” and issued 36 physical steering and
+drive updates across two segments. Thirteen ticks requested right steering before the original
+controller stopped on bare floor. The revised native tracker was tested on the same QNX board
+with simulated sensor inputs. A tape-gap replay logged ten search ticks and one reacquisition.
+An uninterrupted bare-floor replay exhausted both arcs in 21 ticks. Cliff and missing-echo
+replays stopped with zero motor updates. Physical completion of the bend with the revised
+tracker remains unverified. [Native tracker](../native/control.cpp) · [Replay inputs](../native/sim_io.cpp)
+
+In the earlier version with a fixed set of prop labels, a saved deer image and a preview station on the physical PiDog, Qwen made three successive
+calls: `deer_alert()`, `call_pidog()` and `finish()`. PiDog acknowledged in 0.07 seconds
+with its servos idle. The projector and prompt cache were already warm. Tool selection took
+2.72, 16.18 and 18.35 seconds respectively. [Agent](../lab/vision_agent.py) · [Station](../lab/stage_peer.py)
+
+On December 9, 2026, the goal-based agent received “When a dragon figurine is in sight, report it and call PiDog.”
+On PiCar it inferred one visibility condition shared by the report and station call. With a saved image of the
+Charizard figure, Qwen chose `report_observation()` in 3.53 seconds and `call_pidog()` in 3.13 seconds.
+PiDog’s preview service acknowledged in 0.01 seconds. The complete parked replay took 77.8 seconds.
+The initial visual check took 23.85 seconds. By the time Qwen requested the station, the 30-second freshness
+window had elapsed, so a second visual check took 23.74 seconds. The test used a supplied transcript and a saved
+PiCar JPEG. Speech capture, wheel travel and physical head movement were outside that timing.
+In the same session, the identical instruction with the empty-lane JPEG produced the same plan. The visual
+checks disagreed, so the observation was `UNKNOWN`. Qwen finished after 50.0 seconds with both conditional
+actions unfulfilled. PiDog received no second request.
+The same planner can reverse a condition or choose an extra action. The log shows its interpretation and
+whether each request actually ran. [Mission interpreter and dispatcher](../lab/vision_agent.py) · [Two-robot rehearsal](stage-demo.md)
+
+In the earlier multimodal implementation, Qwen2.5-Omni-3B transcribed a real USB microphone recording
+and classified physical camera images from unit 4 through the board’s loopback llama-server.
+With the tree ahead and a Charizard figure to the right, only the forward view matched “tree.”
+The confirmed, armed approach issued five updates in a 0.55-second budget, then requested zero
+motor duty. The median forward sonar reading changed from 66.7 to 64.4 cm and the objects appeared
+larger in the after-frame. A separate check on stored camera views matched “Charizard” only on
+the right. That physical test covered one forward step using the earlier planner.
 
 On the QNX Pi 5, the packaged llama.cpp server ran Qwen2.5 0.5B Instruct
 on the CPU. With the marker fixture and simulated motors, the local agent

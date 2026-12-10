@@ -36,9 +36,8 @@ TOPICS = {
     "10": ("Multimedia", "Speaker and microphone"),
     "11": ("Multimedia", "Camera and QNX pulses"),
     "11.1": ("Driver development", "Write a QNX camera driver"),
-    "12": ("Capstone", "Trace a complete drive"),
-    "13": ("Agent missions", "Run llama.cpp on QNX"),
-    "14": ("Agent missions", "Coordinate over ROS 2"),
+    "13": ("Local LLM Integration", "Voice and vision on PiCar"),
+    "14": ("Local LLM Integration", "Multi-robot collaboration over ROS 2"),
     "15": ("Deployment", "OTA updates with Mender"),
 }
 MARKDOWN = MarkdownIt("commonmark").enable("table")

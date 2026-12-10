@@ -1,8 +1,11 @@
 """Check per-connector installation and rollback on a two-camera QNX config."""
 
+import re
 import unittest
 
 from scripts.configure_ov5647 import block, transform
+
+TUNING = "algorithm_config = /etc/config/sensor/rpi5/rpi5_algorithm_ov5647.json, imx708"
 
 
 def connector(unit, bus, tuning):
@@ -26,6 +29,13 @@ end ISP_TUNING_{tuning}
 STOCK = connector(3, 6, 1) + connector(4, 4, 2)
 
 
+def without_ipa(config, unit):
+    """The unit as earlier releases installed it, with no IPA and no ISP tuning."""
+    isp = f"ISP_TUNING_{unit - 2}"
+    config = re.sub(r"(?m)^[ \t]*algorithm_config = .*rpi5_algorithm_ov5647\.json.*\n", "", config)
+    return config.replace(block(config, isp).group(), f"# PiCar OV5647 unit {unit}: {isp} disabled")
+
+
 class CameraConfigTest(unittest.TestCase):
     def test_select_one_connector_and_preserve_other(self):
         for unit, other in ((3, 4), (4, 3)):
@@ -34,12 +44,20 @@ class CameraConfigTest(unittest.TestCase):
                 active = block(result, f"SENSOR_UNIT_{unit}").group()
                 self.assertIn("address = /usr/lib/libov5647_external_camera.so,1", active)
                 self.assertIn("1536, 864", active)
-                self.assertNotIn("algorithm_config", active)
-                self.assertNotIn(f"begin ISP_TUNING_{unit - 2}", result)
-                for name in (f"SENSOR_UNIT_{other}", f"ISP_TUNING_{other - 2}"):
+                self.assertIn(TUNING, active)
+                self.assertNotIn("rpi5_algorithm_imx708", active)
+                for name in (f"ISP_TUNING_{unit - 2}", f"SENSOR_UNIT_{other}", f"ISP_TUNING_{other - 2}"):
                     self.assertEqual(block(STOCK, name).group(), block(result, name).group())
                 self.assertEqual(transform(result, STOCK, unit), result)
                 self.assertEqual(transform(result, STOCK, unit, rollback=True), STOCK)
+
+    def test_upgrade_and_rollback_a_unit_installed_without_ipa(self):
+        for unit in (3, 4):
+            with self.subTest(unit=unit):
+                legacy = without_ipa(transform(STOCK, STOCK, unit), unit)
+                self.assertNotIn("algorithm_config = /etc/config/sensor/rpi5/rpi5_algorithm_ov5647", legacy)
+                self.assertEqual(transform(legacy, STOCK, unit), transform(STOCK, STOCK, unit))
+                self.assertEqual(transform(legacy, STOCK, unit, rollback=True), STOCK)
 
     def test_upgrades_and_rollback_preserve_other_edits(self):
         first = transform(STOCK, STOCK, 4)
