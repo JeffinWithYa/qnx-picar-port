@@ -13,14 +13,15 @@ from lab.vision_agent import camera_jpeg, camera_rgb, chat as model_chat, encode
 
 
 PAN = {"left": -70, "ahead": 0, "right": 70}
+OPENING_VIEWS = (("ahead", 0), ("right", 45), ("left", -45))
 LEG_SECONDS = 4
 OBJECTIVES = {
-    "picar": "You are PiCar. Patrol the forest exhibit. Drive through clear floor in continuous legs and pan at each "
-             "checkpoint. If you see a wooden deer, confirm the sighting and call PiDog. Periodically describe "
+    "picar": "You are PiCar. Patrol the forest exhibit on clear floor. Watch for the wooden deer as you drive. "
+             "If you see one, confirm the sighting and call PiDog. Periodically describe "
              "what you actually see in one short sentence. State uncertainty when needed.",
     "pidog": "You are PiDog, the orchard inspection station. Periodically describe what you actually see. "
-             "When asked to inspect, locate the stationary wooden deer in your own camera. Face the prop, "
-             "read forward sonar and request travel to leave a 10 cm gap. Sit and howl once on arrival.",
+             "When asked to inspect, sit facing the stationary wooden deer and confirm it in your camera. "
+             "Use the seated sonar reading minus 10 cm for one travel_forward call. Finish seated and howl once.",
 }
 runtime = ContextVar("orchard_runtime", default=None)
 
@@ -175,15 +176,15 @@ def patrol(args, task, alert, *, automatic=False, checkpoint=None):
     if not args.hardware and not args.image:
         return "Preview needs a saved left/ahead/right camera strip."
 
-    def advance(direction):
+    def advance(direction, seconds):
         if not args.hardware:
             return "time budget"
-        if deadline - time.monotonic() < LEG_SECONDS + 1:
+        if deadline - time.monotonic() < seconds + 1:
             return "mission time limit"
         current = runtime.get()
         moving = {"check_running": current.check_running} if current else {}
         time_left(deadline)
-        result = control(args, "explore", direction, LEG_SECONDS, args.duty, **moving)
+        result = control(args, "explore", direction, seconds, args.duty, **moving)
         reason = re.match(r"stop=(.+?) updates=", result)
         forward = re.search(r"\bforward_ms=(\d+)\b", result)
         if not reason or not forward:
@@ -196,15 +197,26 @@ def patrol(args, task, alert, *, automatic=False, checkpoint=None):
         emit("result", note)
         return "no forward output" if reason[1] == "time budget" and not forward_s else reason[1]
 
-    def confirm_sighting(side):
+    def confirmed_side(views):
         try:
-            control(args, "servo", "pan", PAN[side])
-            time.sleep(.35)
-            label, _ = inspect_view(args.qwen_port, lambda: camera_jpeg(args, 640)[0], deadline)
+            for side, angle in views:
+                time_left(deadline)
+                control(args, "servo", "pan", angle)
+                time.sleep(.35)
+                time_left(deadline)
+                label, position = inspect_view(args.qwen_port, lambda: camera_jpeg(args, 640)[0], deadline)
+                detail = f" at image {position}" if position else ""
+                emit("vision", f"Closer look {side}: {label}{detail}.")
+                if label == "deer":
+                    return side
         finally:
             control(args, "servo", "pan", 0)
-        emit("vision", f"Closer look {side}: {label}.")
-        return label == "deer"
+        return None
+
+    def call_station(side):
+        pick_tool(args.qwen_port, {"call_pidog": "Alert PiDog to inspect the wooden exhibit."},
+                  f"Mission: {task}. Live wooden deer sighting confirmed {side}.", deadline)
+        return alert()
 
     segments = 0
     limit = min(12, args.max_segments)
@@ -214,17 +226,25 @@ def patrol(args, task, alert, *, automatic=False, checkpoint=None):
     previous = []
     next_description = time.monotonic() + 55
     parked_reason = None
+    first_leg_seconds = getattr(args, "first_leg_seconds", None) if args.hardware else None
     while True:
         if checkpoint and not checkpoint():
             return "Patrol paused by the operator."
         if heading:
-            reason = advance(heading)
+            reason = advance(heading, first_leg_seconds or LEG_SECONDS)
             if reason in {"obstacle", "no clear opening"}:
                 parked_reason = reason
             elif reason != "time budget":
                 return f"PiCar parked ({reason})."
             segments += 1
             previous.append(heading)
+        opening_checked = first_leg_seconds is not None
+        if opening_checked:
+            first_leg_seconds = None
+            # Check overlapping views of the wooden reindeer before driving past it.
+            side = confirmed_side(OPENING_VIEWS)
+            if side is not None:
+                return call_station(side)
         strip = sweep(args, deadline) if args.hardware else args.image.read_bytes()
         if automatic and time.monotonic() >= next_description:
             describe_scene(args.qwen_port, camera_jpeg(args, 640)[0] if args.hardware else strip, deadline)
@@ -237,22 +257,22 @@ def patrol(args, task, alert, *, automatic=False, checkpoint=None):
                 if side != "ahead" or distance is None or distance >= 45:
                     route["drive_"+side] = f"Enter the clear passage {side}."
         route["hold"] = "Park when the nearby floor is blocked or unclear."
-        candidates = {"check_deer_"+side: f"Inspect a possible wooden deer in the {side} view." for side in PAN}
+        candidates = {} if opening_checked else {
+            "check_deer_"+side: f"Inspect a possible wooden deer in the {side} view." for side in PAN}
         route_prompt = ("The three panels show left, ahead and right. Look at the floor immediately in front "
                         "of the car in each panel. Choose a drive tool for an open passage. Objects beyond "
                         "the passage can be in the background. Hold if every offered route is blocked or unclear. "
                         f"Recent directions: {', '.join(previous[-3:]) or 'none'}. Forward sonar: {distance} cm.")
-        prompt = (route_prompt + " If you recognize a wooden deer figure with a head, body and legs, "
-                  "check the panel containing it.")
+        prompt = route_prompt
+        if candidates:
+            prompt += " If you recognize a wooden deer figure with a head, body and legs, check the panel containing it."
         choice = pick_tool(args.qwen_port, {**route, **candidates}, image_prompt(strip, prompt), deadline)
         if choice.startswith("check_deer_"):
             side = choice.removeprefix("check_deer_")
             if not args.hardware:
                 return f"Preview candidate {side}. A live camera must confirm before alerting PiDog."
-            if confirm_sighting(side):
-                pick_tool(args.qwen_port, {"call_pidog": "Alert PiDog to inspect the wooden exhibit."},
-                          f"Mission: {task}. Live wooden deer sighting confirmed {side}.", deadline)
-                return alert()
+            if confirmed_side(((side, PAN[side]),)) is not None:
+                return call_station(side)
             if can_drive:
                 choice = pick_tool(args.qwen_port, route, image_prompt(strip, "The closer look did not confirm a deer. "
                                    + route_prompt),

@@ -9,7 +9,7 @@ from lab.orchard_station import Inspection
 
 STANDOFF_CM = 10
 FINISH_TOLERANCE_CM = 2
-MAX_RANGE_CM = 150
+MAX_RANGE_CM = 300
 GAIT_CM = 10  # Approximate displacement of a full forward gait on the demo floor.
 WALK_SPEED = 97
 
@@ -57,11 +57,12 @@ def _gait_frames(dog, full_cycles, remainder_cm):
     from pidog.walk import Walk
 
     def cycle(distance_cm):
-        class LowWalk(Walk):
-            LEG_STEP_HEIGHT = 8  # millimetres of foot lift on the level demo floor
+        class DistanceWalk(Walk):
+            # Keep the library's 20 mm foot lift. Scale only the stride so a
+            # partial cycle covers the remaining distance.
             LEG_STEP_WIDTH = Walk.LEG_STEP_WIDTH * distance_cm / GAIT_CM
 
-        gait = LowWalk(Walk.FORWARD, Walk.STRAIGHT)
+        gait = DistanceWalk(Walk.FORWARD, Walk.STRAIGHT)
         return [dog.legs_angle_calculation(coords) for coords in gait.get_coords()]
 
     frames = cycle(GAIT_CM) * full_cycles if full_cycles else []
@@ -71,10 +72,10 @@ def _gait_frames(dog, full_cycles, remainder_cm):
 
 
 def travel_forward(body, distance_cm, start_cm, deadline, *, log_tilt_only=False):
-    """Execute one estimated gait plan from the initial standing sonar range."""
+    """Stand, execute the gait plan from the seated capture, then sit and howl."""
     if (not _finite_number(start_cm) or not STANDOFF_CM <= start_cm <= MAX_RANGE_CM
-            or not _finite_number(distance_cm) or distance_cm != round(start_cm - STANDOFF_CM, 1)):
-        return Inspection(f"Held before moving. Requested {distance_cm} cm from a standing echo of {start_cm} cm. "
+            or not _finite_number(distance_cm) or distance_cm != round(start_cm - STANDOFF_CM, 2)):
+        return Inspection(f"Held before moving. Requested {distance_cm} cm from a seated echo of {start_cm} cm. "
                           f"Travel requires a {STANDOFF_CM} cm target gap and a starting echo up to {MAX_RANGE_CM} cm.")
 
     dog = body.dog
@@ -93,12 +94,14 @@ def travel_forward(body, distance_cm, start_cm, deadline, *, log_tilt_only=False
 
     try:
         check_motion()
+        body.set_posture("stand")
+        check_motion()
         if distance_cm > FINISH_TOLERANCE_CM:
             cycles, remainder_cm = divmod(distance_cm, GAIT_CM)
             cycles = int(cycles)
-            extra = f" and one {remainder_cm:.1f} cm partial gait" if remainder_cm else ""
-            emit("action", f"Standing sonar {start_cm:.1f} cm. Requested {distance_cm:.1f} cm. "
-                 f"Planning {cycles} full gaits{extra} at speed {WALK_SPEED}.")
+            extra = f" and one {remainder_cm:.2f} cm partial gait" if remainder_cm else ""
+            emit("action", f"Seated sonar {start_cm:.2f} cm. Requested {distance_cm:.2f} cm. "
+                 f"Planning {cycles} full gait{'s' if cycles != 1 else ''}{extra} at speed {WALK_SPEED}.")
             frames = _gait_frames(dog, cycles, remainder_cm)
             check_motion()
             try:
@@ -109,26 +112,19 @@ def travel_forward(body, distance_cm, start_cm, deadline, *, log_tilt_only=False
             except BaseException:
                 dog.legs_stop()
                 raise
-            finished = f"Completed the gait plan for {distance_cm:.1f} cm of estimated travel."
+            finished = f"Completed the gait plan for {distance_cm:.2f} cm of estimated travel."
         else:
-            finished = f"Starting gap {start_cm:.1f} cm is within the finish tolerance. No walking gait issued."
+            finished = f"Starting gap {start_cm:.2f} cm is within the finish tolerance. No walking gait issued."
 
-        check_motion()
-        # One standing echo for the operator. It never extends or restarts the walk.
-        try:
-            final = body._distance()
-        except OSError:
-            final = None
-        echo = (f"Final standing sonar {final:.1f} cm." if _finite_number(final) and final > 0
-                else "Final standing sonar unavailable.")
-        emit("result", f"{finished} {echo}")
+        emit("result", finished)
         check_motion()
         body.set_posture("sit")
         check_motion()
+        emit("action", "PiDog is starting the howl gesture.")
         howl = body.trick("howl")
-        return Inspection(f"{finished} {echo} {howl}", arrived=True)
+        return Inspection(f"{finished} {howl}", arrived=True)
     except (InterruptedError, TimeoutError) as error:
-        return Inspection(f"Held. {error}. Requested {distance_cm:.1f} cm from {start_cm:.1f} cm. "
+        return Inspection(f"Held. {error}. Requested {distance_cm:.2f} cm from {start_cm:.2f} cm. "
                           "Actual travel was not measured.")
     finally:
         if tilt_log is not None:

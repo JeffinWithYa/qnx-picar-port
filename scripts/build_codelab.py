@@ -39,6 +39,7 @@ TOPICS = {
     "13": ("Local LLM Integration", "Voice and vision on PiCar"),
     "14": ("Local LLM Integration", "Multi-robot collaboration over ROS 2"),
     "15": ("Deployment", "OTA updates with Mender"),
+    "16": ("Fault tolerance", "Obstacle stop after an agent crash"),
 }
 MARKDOWN = MarkdownIt("commonmark").enable("table")
 PLATFORM_SHELLS = {

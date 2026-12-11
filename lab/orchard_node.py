@@ -7,13 +7,18 @@ from pathlib import Path
 import signal
 from subprocess import SubprocessError
 import sys
+from threading import Event
 import time
 
 from lab.agent_mission import control
+from lab.finish_test import MAX_RANGE_CM
 from lab.orchard_console import Board, LiveCamera, serve_board
 from lab.orchard_patrol import OBJECTIVES, chat, describe_scene, patrol, runtime
 from lab import orchard_picar
 from lab.orchard_station import INSPECTION_SECONDS, Inspection, InspectionStation
+
+
+DEMO_SUMMON_SECONDS = 20
 from lab.vision_agent import camera_jpeg, inspection_photo
 
 
@@ -79,11 +84,80 @@ def handle_control(board, args, station, kind, value):
             board.record("state", "Paused")
 
 
+def inspection_runner(board, station, args):
+    board.handoff_pending = args.inspect_on_handoff_once
+    board.supports_demo_arm = args.inspect_on_handoff_once
+
+    def dog_visit(*, handoff=False, measured_cm=None, log_tilt_only=False):
+        if board.mode != "agent" or board.requested_mode != "agent":
+            return Inspection("PiDog is under manual control.")
+        if board.paused:
+            return Inspection("PiDog is paused.")
+        board.check_running()
+        single_handoff = handoff and args.inspect_on_handoff_once
+        if single_handoff:
+            if board.demo_busy or board.pending:
+                return Inspection("PiDog has an operator action in progress.")
+            if not board.handoff_pending:
+                return Inspection("PiDog already handled its one-shot handoff.")
+            # ROS callbacks and dashboard commands share the actuator-owner thread.
+            board.handoff_pending = False
+            board.awaiting_demo_handoff = False
+            log_tilt_only = args.log_tilt_only
+        try:
+            if log_tilt_only:
+                board.record("imu", "This one-shot demo records pitch and roll. Tilt stops are disabled.")
+            board.record("state", "Inspecting exhibit")
+            return station.inspect(lambda: inspection_frame(args), args.qwen_port,
+                                   time.monotonic() + INSPECTION_SECONDS, measured_cm=measured_cm,
+                                   log_tilt_only=log_tilt_only)
+        finally:
+            if single_handoff:
+                board.paused = True
+
+    return dog_visit
+
+
+def run_demo_stage(stage, board, args, station, dog_visit, arm, notify, handoff_sent):
+    board.resume()
+    if stage in {"full", "handoff"}:
+        board.record("state", "Arming PiDog")
+        arm(check_running=board.check_running)
+        board.check_running()
+    if stage in {"full", "patrol"}:
+        from lab.orchard_circle import run_trajectory
+        if stage == "full":
+            handoff_sent.clear()
+            summon_after = DEMO_SUMMON_SECONDS
+        else:
+            handoff_sent.set()
+            summon_after = None
+        board.record("state", "Patrolling")
+        return run_trajectory(args, notify, board.check_running, handoff_sent=handoff_sent,
+                              summon_after=summon_after)
+    if stage == "handoff":
+        handoff_sent.set()
+        board.record("state", "Calling PiDog")
+        return notify()
+    if stage == "detect":
+        from lab.orchard_circle import _find_deer
+        board.record("state", "Checking for deer")
+        _, frame = args.live_camera.wait(args.live_camera.sequence)
+        seen = _find_deer(args.qwen_port, frame, board.check_running)
+        return f"Wooden deer confirmed at {seen}." if seen else "No confirmed deer in this frame."
+    if stage == "inspect":
+        return dog_visit(log_tilt_only=args.log_tilt_only).message
+    if stage == "howl":
+        board.record("state", "Howling")
+        return station.manual("howl", board.check_running)
+    raise ValueError("Unknown demo stage")
+
+
 def run(args):
     import rclpy
     from rclpy.node import Node
     from std_srvs.srv import Trigger
-    from lab.stage_peer import StationClient, qos, service
+    from lab.stage_peer import StationClient, StationDeclined, qos, service
     from lab.orchard_patrol import sweep
     if os.uname().sysname != "QNX":
         raise RuntimeError("The hardware node runs on QNX.")
@@ -102,6 +176,10 @@ def run(args):
     args.controller = args.controller.resolve()
     args.live_camera = LiveCamera(args.camera, args.unit)
     board = Board(args.role, args.live_camera)
+    if dog:
+        board.demo_stages = ("inspect", "howl")
+    else:
+        board.demo_stages = ("full", "patrol", "detect", "handoff") if args.trajectory_patrol else ("detect",)
     board.paused = args.start_paused
     service_http = serve_board(board, args.port)
     runtime.set(board)
@@ -111,21 +189,12 @@ def run(args):
     signal.signal(signal.SIGTERM, shutdown)
     node = Node(args.role + "_orchard_console")
     station = InspectionStation(pidog_body) if dog else None
-    def dog_visit(*, measured_cm=None, log_tilt_only=False):
-        if board.mode != "agent" or board.requested_mode != "agent":
-            return Inspection("PiDog is under manual control.")
-        if board.paused:
-            return Inspection("PiDog is paused.")
-        board.check_running()
-        board.record("state", "Inspecting exhibit")
-        return station.inspect(lambda: inspection_frame(args), args.qwen_port,
-                               time.monotonic() + INSPECTION_SECONDS, measured_cm=measured_cm,
-                               log_tilt_only=log_tilt_only)
+    dog_visit = inspection_runner(board, station, args)
 
     def callback(_request, response):
         board.record("handoff", "Received an exhibit inspection request over ROS 2.")
         try:
-            result = dog_visit()
+            result = dog_visit(handoff=True)
             response.message, response.success = result.message, result.arrived
         except Exception as exc:
             response.message, response.success = str(exc), False
@@ -133,8 +202,36 @@ def run(args):
         board.record("state", board.idle_status())
         return response
 
+    def notify(check_running=board.check_running):
+        check_running()
+        if continuous_patrol and not peer.ready():
+            board.record("state", "Patrolling — waiting for PiDog's inspection service")
+            while not peer.ready():
+                check_running()
+                rclpy.spin_once(node, timeout_sec=.1)
+            board.record("state", "Patrolling")
+        check_running()
+        board.record("handoff", "Sent exhibit inspection to PiDog.")
+        try:
+            return peer.survey(check_running=check_running)
+        except StationDeclined as declined:
+            if continuous_patrol:
+                return f"PiDog reported: {declined}"
+            raise
+
     def handle(entry):
         kind, words = entry
+        if kind == "demo":
+            try:
+                result = run_demo_stage(words, board, args, station, dog_visit,
+                                        arm_peer.survey if not dog else None, notify, handoff_sent)
+                board.record("result", result)
+            finally:
+                with board.lock:
+                    board.demo_busy = False
+                    board.paused = True
+                    board.record("state", board.idle_status())
+            return kind
         if kind != "command":
             handle_control(board, args, station, kind, words)
             return kind
@@ -171,8 +268,6 @@ def run(args):
         args.live_camera.wait(0)
         if args.inspect_once or args.test_finish_from_cm is not None:
             try:
-                if args.log_tilt_only:
-                    board.record("imu", "This one-shot demo records pitch and roll. Tilt stops are disabled.")
                 outcome = dog_visit(measured_cm=args.test_finish_from_cm, log_tilt_only=args.log_tilt_only)
                 board.record("result", outcome.message)
             except (OSError, ValueError, RuntimeError) as exc:
@@ -180,8 +275,23 @@ def run(args):
             board.paused = True
         if dog:
             node.create_service(Trigger, service(True, True), callback, qos_profile=qos())
+            if args.inspect_on_handoff_once:
+                def arm_callback(_request, response):
+                    try:
+                        board.arm_handoff()
+                        response.success, response.message = True, "PiDog armed for one inspection."
+                    except ValueError as exc:
+                        response.success, response.message = False, str(exc)
+                    return response
+                node.create_service(Trigger, service(True, True) + "/arm", arm_callback, qos_profile=qos())
         else:
             peer = StationClient(node, True, inspection=True)
+            arm_peer = StationClient(node, True, arm_inspection=True)
+        continuous_patrol = args.circle_patrol or args.trajectory_patrol
+        handoff_sent = Event()
+        if args.continue_after_handoff:
+            handoff_sent.set()
+            board.record("handoff", "Continuing PiCar's patrol after the completed PiDog handoff.")
         auto = not dog
         next_description = time.monotonic()+5
         board.record("state", "Paused" if board.paused else ("On station" if dog else "Waiting for PiDog"))
@@ -191,26 +301,28 @@ def run(args):
                 entry = board.take()
                 if entry:
                     action = handle(entry)
-                    if action == "pause":
+                    if action in {"pause", "demo"}:
                         auto = False
                     elif action in {"mode", "resume"}:
                         auto = not dog and board.mode == "agent" and not board.paused
                     next_description = time.monotonic()+45
-                elif board.mode == "agent" and auto and not board.paused and peer.ready():
+                elif board.mode == "agent" and auto and not board.paused and (continuous_patrol or peer.ready()):
                     auto = False
                     board.record("state", "Patrolling")
-                    def notify():
-                        board.check_running()
-                        board.record("handoff", "Sent exhibit inspection to PiDog.")
-                        return peer.survey(check_running=board.check_running)
                     try:
-                        result = patrol(args, OBJECTIVES["picar"], notify, automatic=True, checkpoint=checkpoint)
+                        if continuous_patrol:
+                            from lab.orchard_circle import run_circle, run_trajectory
+                            patrol_loop = run_trajectory if args.trajectory_patrol else run_circle
+                            result = patrol_loop(args, notify, board.check_running, handoff_sent=handoff_sent)
+                        else:
+                            result = patrol(args, OBJECTIVES["picar"], notify, automatic=True, checkpoint=checkpoint)
                         board.record("result", result)
                     finally:
                         control(args, "stop")
                     board.record("state", "Standby")
                     next_description = time.monotonic()+40
-                elif board.mode == "agent" and time.monotonic() >= next_description and not board.paused:
+                elif (board.mode == "agent" and time.monotonic() >= next_description and not board.paused
+                      and not board.awaiting_demo_handoff):
                     next_description = time.monotonic()+55
                     describe_scene(args.qwen_port, camera_jpeg(args,640)[0], time.monotonic()+45)
                 rclpy.spin_once(node, timeout_sec=.12)
@@ -254,24 +366,47 @@ def main():
     p.add_argument("--donut-seconds", type=float, default=orchard_picar.DEFAULT_DONUT_SECONDS,
                    help="PiCar manual drive time for one circle, 1 to 12 seconds (default: %(default)g)")
     p.add_argument("--max-segments", type=int, choices=range(1,13), default=8)
+    patrol_mode = p.add_mutually_exclusive_group()
+    patrol_mode.add_argument("--trajectory-patrol", action="store_true",
+                             help="drive continuously as local Qwen chooses left, right or straight")
+    patrol_mode.add_argument("--circle-patrol", action="store_true",
+                             help="drive a continuous right-hand circle while watching for the deer")
+    patrol_mode.add_argument("--first-leg-seconds", type=int, choices=range(1, 5),
+                   help="set PiCar's first guarded leg to 1–4 seconds and inspect front and side views before driving on")
     p.add_argument("--budget", type=int, choices=range(20,901), default=600)
+    p.add_argument("--continue-after-handoff", action="store_true",
+                   help="continue an existing continuous patrol whose PiDog handoff already happened")
     startup = p.add_mutually_exclusive_group()
     startup.add_argument("--start-paused", action="store_true", help="wait for an operator to resume the robot")
     startup.add_argument("--inspect-once", action="store_true",
                          help="inspect the stationary deer prop once on startup, then pause PiDog")
     startup.add_argument("--test-finish-from-cm", type=int, metavar="CM",
                          help="inspect once and cross-check the parked sonar against a tape measurement")
+    p.add_argument("--inspect-on-handoff-once", action="store_true",
+                   help="inspect on the first eligible PiCar ROS handoff, then pause PiDog; "
+                        "combine with --start-paused to wait for an operator to resume")
     p.add_argument("--log-tilt-only", action="store_true",
-                   help="record IMU readings without stopping on tilt during PiDog's --inspect-once demo")
+                   help="record IMU readings without stopping on tilt during PiDog's one-shot demo")
     args = p.parse_args()
+    if args.first_leg_seconds is not None and args.role != "picar":
+        p.error("--first-leg-seconds requires PiCar")
+    if args.circle_patrol and args.role != "picar":
+        p.error("--circle-patrol requires PiCar")
+    if args.trajectory_patrol and args.role != "picar":
+        p.error("--trajectory-patrol requires PiCar")
+    if args.continue_after_handoff and not (args.circle_patrol or args.trajectory_patrol):
+        p.error("--continue-after-handoff requires a continuous PiCar patrol")
     if not 1 <= args.donut_seconds <= 12:
         p.error("--donut-seconds must be between 1 and 12")
-    if args.test_finish_from_cm is not None and (args.role != "pidog" or not 20 <= args.test_finish_from_cm <= 150):
-        p.error("the finish test requires PiDog and a measured starting gap of 20 to 150 cm")
+    if args.test_finish_from_cm is not None and (args.role != "pidog" or not 20 <= args.test_finish_from_cm <= MAX_RANGE_CM):
+        p.error(f"the finish test requires PiDog and a measured starting gap of 20 to {MAX_RANGE_CM} cm")
     if args.inspect_once and args.role != "pidog":
         p.error("--inspect-once requires PiDog")
-    if args.log_tilt_only and not args.inspect_once:
-        p.error("--log-tilt-only requires PiDog's --inspect-once demo")
+    if args.inspect_on_handoff_once and (args.role != "pidog" or args.inspect_once or
+                                         args.test_finish_from_cm is not None):
+        p.error("--inspect-on-handoff-once requires PiDog without a startup inspection")
+    if args.log_tilt_only and not (args.inspect_once or args.inspect_on_handoff_once):
+        p.error("--log-tilt-only requires a PiDog one-shot inspection")
     try:
         run(args)
     except KeyboardInterrupt:

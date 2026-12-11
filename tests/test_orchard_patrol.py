@@ -50,6 +50,91 @@ class OrchardTests(unittest.TestCase):
         with patch.object(car, "picture_answer", return_value="NO"):
             self.assertEqual(car.inspect_view(1, lambda: b"trees", time.monotonic()+10), ("absent", None))
 
+    def test_staged_opening_hands_off_only_after_fresh_camera_confirmation(self):
+        for start_cm in (65, 40):
+            with self.subTest(start_cm=start_cm):
+                args = SimpleNamespace(qwen_port=1, budget=60, hardware=True, duty=50, max_segments=3,
+                                       first_leg_seconds=1)
+                handoff = Mock(return_value="dog acknowledged")
+                with (patch.object(car, "confirmed_range", return_value=start_cm),
+                      patch.object(car, "control", return_value="stop=time budget updates=10 forward_ms=900") as drive,
+                      patch.object(car.time, "sleep"), patch.object(car, "sweep") as sweep,
+                      patch.object(car, "camera_jpeg", side_effect=[(b"camera one", 0), (b"camera two", 0)]),
+                      patch.object(car, "picture_answer", side_effect=["YES", "RIGHT"]) as recognize,
+                      patch.object(car, "pick_tool", return_value="call_pidog") as choose):
+                    self.assertEqual(car.patrol(args, car.OBJECTIVES["picar"], handoff, automatic=True),
+                                     "dog acknowledged")
+                moves = [c.args for c in drive.call_args_list if c.args[1] == "explore"]
+                self.assertEqual(moves, [(args, "explore", "ahead", 1, 50)] if start_cm == 65 else [])
+                self.assertEqual([c.args[1] for c in recognize.call_args_list], [b"camera one", b"camera two"])
+                self.assertEqual(list(choose.call_args.args[1]), ["call_pidog"])
+                sweep.assert_not_called()
+                handoff.assert_called_once_with()
+
+    def test_failed_opening_confirmation_continues_with_normal_legs(self):
+        args = SimpleNamespace(qwen_port=1, budget=60, hardware=True, duty=50, max_segments=2, first_leg_seconds=1)
+        handoff = Mock()
+        with (patch.object(car, "confirmed_range", return_value=80),
+              patch.object(car, "control", return_value="stop=time budget updates=10 forward_ms=900") as drive,
+              patch.object(car.time, "sleep"), patch.object(car, "camera_jpeg", return_value=(b"view", 0)),
+              patch.object(car, "picture_answer", side_effect=["YES", "ABSENT", "NO", "UNSURE"]),
+              patch.object(car, "sweep", return_value=b"strip"),
+              patch.object(car, "pick_tool", side_effect=["drive_left", "hold"]) as choose):
+            self.assertIn("segment limit", car.patrol(args, car.OBJECTIVES["picar"], handoff, automatic=True))
+        moves = [c.args[2:4] for c in drive.call_args_list if c.args[1] == "explore"]
+        self.assertEqual(moves, [("ahead", 1), ("left", car.LEG_SECONDS)])
+        self.assertFalse(any(k.startswith("check_deer_") for k in choose.call_args_list[0].args[1]))
+        self.assertIn("check_deer_ahead", choose.call_args_list[1].args[1])
+        handoff.assert_not_called()
+
+    def test_opening_side_confirmation_centers_camera_then_hands_off_once(self):
+        for side, labels, angles in [
+                ("right", ["NO", "YES", "LEFT"], [0, 45, 0]),
+                ("left", ["NO", "UNSURE", "YES", "CENTER"], [0, 45, -45, 0])]:
+            with self.subTest(side=side):
+                args = SimpleNamespace(qwen_port=1, budget=60, hardware=True, duty=50, max_segments=2,
+                                       first_leg_seconds=1)
+                handoff = Mock(return_value="dog acknowledged")
+                with (patch.object(car, "confirmed_range", return_value=40), patch.object(car, "control") as control,
+                      patch.object(car.time, "sleep"), patch.object(car, "sweep") as sweep,
+                      patch.object(car, "camera_jpeg", return_value=(b"frame", 0)) as frame,
+                      patch.object(car, "picture_answer", side_effect=labels),
+                      patch.object(car, "pick_tool", return_value="call_pidog") as choose):
+                    self.assertEqual(car.patrol(args, car.OBJECTIVES["picar"], handoff, automatic=True),
+                                     "dog acknowledged")
+                self.assertEqual([c.args[1:] for c in control.call_args_list], [("servo","pan",a) for a in angles])
+                self.assertEqual(frame.call_count, len(labels))
+                self.assertIn(side, choose.call_args.args[2])
+                sweep.assert_not_called()
+                handoff.assert_called_once_with()
+
+    def test_cancelled_side_confirmation_restores_camera_without_a_handoff(self):
+        args = SimpleNamespace(qwen_port=1, budget=60, hardware=True, duty=50, max_segments=2, first_leg_seconds=1)
+        alert = Mock()
+        with (patch.object(car, "confirmed_range", return_value=40), patch.object(car, "control") as control,
+              patch.object(car.time, "sleep"), patch.object(car, "sweep") as sweep,
+              patch.object(car, "inspect_view", side_effect=[("absent",None), InterruptedError("paused")])):
+            with self.assertRaises(InterruptedError):
+                car.patrol(args, car.OBJECTIVES["picar"], alert, automatic=True)
+        self.assertEqual([c.args[-1] for c in control.call_args_list], [0,45,0])
+        sweep.assert_not_called()
+        alert.assert_not_called()
+
+    def test_opening_cliff_and_echo_stops_end_the_patrol_before_a_handoff(self):
+        for reason in ("cliff", "missing echo", "no forward output"):
+            with self.subTest(reason=reason):
+                args = SimpleNamespace(qwen_port=1, budget=60, hardware=True, duty=50, max_segments=2,
+                                       first_leg_seconds=1)
+                handoff = Mock()
+                with (patch.object(car, "confirmed_range", return_value=80),
+                      patch.object(car, "control", return_value=f"stop={reason} updates=2 forward_ms=0") as drive,
+                      patch.object(car, "sweep") as sweep, patch.object(car, "inspect_view") as inspect):
+                    self.assertIn(reason, car.patrol(args, car.OBJECTIVES["picar"], handoff, automatic=True))
+                drive.assert_called_once_with(args, "explore", "ahead", 1, 50)
+                sweep.assert_not_called()
+                inspect.assert_not_called()
+                handoff.assert_not_called()
+
     def test_sighting_needs_fresh_confirmation(self):
         capture = Mock(side_effect=[b"first", b"second"])
         with patch.object(car, "picture_answer", side_effect=["YES", "ABSENT"]):
@@ -71,11 +156,12 @@ class OrchardTests(unittest.TestCase):
         alert.assert_called_once_with()
 
     @staticmethod
-    def standing_dog(start=135):
+    def seated_dog(start=135):
         body = Mock(tilt_limit=25, clearance=30, settle=0,
                     HEAD={"ahead": [0, 0, 0], "left": [40, 0, 0], "right": [-40, 0, 0]})
         body.dog.pitch = body.dog.roll = 0
-        body._distance.return_value = start
+        body.dog.read_distance_fresh.return_value = start
+        body._distance.side_effect = AssertionError("Unexpected cached or terminal range")
         body._touch.return_value = False
         return body
 
@@ -84,9 +170,10 @@ class OrchardTests(unittest.TestCase):
         return {"tool_calls": [{"type": "function", "function": {"name": name, "arguments": arguments}}]}
 
     def test_centered_deer_calls_measured_distance_once(self):
-        for start, travel in ((135, 125), (127.4, 117.4), (150, 140), (11, 1), (10.1, 0.1)):
+        for start, travel in ((135, 125), (127.46, 117.46), (150, 140), (187.79, 177.79),
+                              (300, 290), (11, 1), (10.1, 0.1), (10, 0)):
             with self.subTest(start=start):
-                body = self.standing_dog(start)
+                body = self.seated_dog(start)
                 deadline = time.monotonic() + 30
                 photo = Mock(return_value=b"wooden exhibit")
                 with (patch.object(dog, "picture_answer", return_value="REINDEER") as vision,
@@ -95,7 +182,8 @@ class OrchardTests(unittest.TestCase):
                     result = dog.visit(body, photo, 8087, deadline)
                 self.assertTrue(result.arrived)
                 photo.assert_called_once_with()
-                self.assertEqual(body._distance.call_count, 3)
+                body.dog.read_distance_fresh.assert_called_once_with()
+                body._distance.assert_not_called()
                 body.dog.read_distance.assert_not_called()
                 self.assertEqual(vision.call_count, 1)
                 self.assertEqual(vision.call_args.args[2],
@@ -110,27 +198,18 @@ class OrchardTests(unittest.TestCase):
                 self.assertEqual(body._head.call_args.args, ([0, 0, 0],))
                 body.turn.assert_not_called()
 
-    def test_side_view_requires_turn_and_fresh_centered_sighting(self):
-        body = self.standing_dog()
-        with (patch.object(dog, "picture_answer", side_effect=["TREE", "REINDEER", "REINDEER"]) as vision,
-              patch.object(dog, "chat", return_value=self.travel_call('{"distance_cm":125}')),
-              patch("lab.finish_test.travel_forward") as walk):
-            dog.visit(body, lambda: b"photo", 1, time.monotonic()+30)
-        self.assertEqual(vision.call_count, 3)
-        body.turn.assert_called_once_with("left", 1)
-        walk.assert_called_once()
-
-    def test_missing_or_unaligned_deer_never_offers_travel(self):
-        for views, turns in ((["OTHER", "TREE", "unknown"], 0), (["TREE", "TREE", "REINDEER", "TREE"], 1),
-                             (["TREE", "REINDEER", "OTHER"], 1)):
-            with self.subTest(views=views):
-                body = self.standing_dog()
-                with (patch.object(dog, "picture_answer", side_effect=views),
+    def test_missing_deer_in_the_seated_forward_view_never_offers_travel(self):
+        for view in ("OTHER", "TREE", "unknown"):
+            with self.subTest(view=view):
+                body = self.seated_dog()
+                with (patch.object(dog, "picture_answer", return_value=view) as vision,
                       patch.object(dog, "chat") as model, patch("lab.finish_test.travel_forward") as walk):
                     self.assertFalse(dog.visit(body, lambda: b"photo", 1, time.monotonic()+30).arrived)
+                vision.assert_called_once()
                 model.assert_not_called()
                 walk.assert_not_called()
-                self.assertEqual(body.turn.call_count, turns)
+                body.turn.assert_not_called()
+                body.set_posture.assert_called_once_with("sit")
 
     def test_tight_clearance_offers_side_routes_and_exits_if_turn_finds_no_opening(self):
         args = SimpleNamespace(qwen_port=1, budget=60, hardware=True, duty=50, max_segments=2)
@@ -147,45 +226,43 @@ class OrchardTests(unittest.TestCase):
         actuator.assert_called_once_with(args, "explore", "left", car.LEG_SECONDS, 50)
 
     def test_invalid_echo_and_range_never_offer_travel(self):
-        for readings in ([90, 51, 90], [float("nan"), 90, 90], [None]*3, [151]*3, [9]*3):
-            with self.subTest(readings=readings):
-                body = self.standing_dog()
-                body._distance.side_effect = readings
+        for reading in (float("nan"), float("inf"), None, 300.01, 9, 0):
+            with self.subTest(reading=reading):
+                body = self.seated_dog(start=reading)
                 with (patch.object(dog, "picture_answer", return_value="REINDEER"),
                       patch.object(dog, "chat") as model, patch("lab.finish_test.travel_forward") as walk):
                     result = dog.visit(body, lambda: b"photo", 1, time.monotonic()+30)
                 self.assertFalse(result.arrived)
+                body.dog.read_distance_fresh.assert_called_once_with()
                 model.assert_not_called()
                 walk.assert_not_called()
 
-    def test_zero_travel_skips_the_model_travel_call(self):
-        body = self.standing_dog(start=10)
-        deadline = time.monotonic()+30
-        with (patch.object(dog, "picture_answer", return_value="REINDEER"),
-              patch.object(dog, "chat") as model,
-              patch("lab.finish_test.travel_forward", return_value=dog.Inspection("arrived", True)) as finish):
-            self.assertTrue(dog.visit(body, lambda: b"photo", 1, deadline).arrived)
-        model.assert_not_called()
-        finish.assert_called_once_with(body, 0, 10, deadline, log_tilt_only=False)
-
-    def test_legacy_measured_distance_checks_parked_sonar_before_detection(self):
-        body = self.standing_dog(start=125)
+    def test_legacy_measurement_cross_check_reuses_the_seated_range(self):
+        body = self.seated_dog(start=125)
         @contextmanager
         def open_body(*_):
             yield body
         station = dog.InspectionStation(open_body)
-        with patch.object(dog, "visit", return_value=dog.Inspection("inspected", True)) as visit:
+        with (patch.object(dog, "picture_answer", return_value="REINDEER"),
+              patch.object(dog, "chat", return_value=self.travel_call('{"distance_cm":123}')) as model,
+              patch("lab.finish_test.travel_forward", return_value=dog.Inspection("arrived", True)) as walk):
             deadline = time.monotonic()+30
-            result = station.inspect(None, 1, deadline, measured_cm=135)
+            result = station.inspect(lambda: b"deer", 1, deadline, measured_cm=135)
             self.assertIn("does not match", result.message)
-            visit.assert_not_called()
-            body._distance.return_value = 133
-            self.assertTrue(station.inspect(None, 1, deadline, measured_cm=135).arrived)
-            visit.assert_called_once_with(body, None, 1, deadline, log_tilt_only=False)
+            model.assert_not_called()
+            walk.assert_not_called()
+            body.dog.read_distance_fresh.assert_called_once_with()
+            body.dog.read_distance_fresh.reset_mock()
+            body.dog.read_distance_fresh.return_value = 133
+            self.assertTrue(station.inspect(lambda: b"deer", 1, deadline, measured_cm=135).arrived)
+            body.dog.read_distance_fresh.assert_called_once_with()
+            model.assert_called_once()
+            walk.assert_called_once_with(body, 123, 133, deadline, log_tilt_only=False)
+            body._distance.assert_not_called()
         station.close()
 
     def test_tilt_override_is_scoped_to_one_inspection(self):
-        body = self.standing_dog()
+        body = self.seated_dog()
         body.dog.roll = 50.1
         @contextmanager
         def open_body(*_):
@@ -206,7 +283,7 @@ class OrchardTests(unittest.TestCase):
         station.close()
 
     def test_demo_records_unavailable_tilt_and_still_holds_on_touch(self):
-        body = self.standing_dog()
+        body = self.seated_dog()
         body.dog.roll = None
         deadline = time.monotonic() + 30
         with (patch.object(dog, "picture_answer", return_value="REINDEER"),
@@ -251,7 +328,7 @@ class OrchardTests(unittest.TestCase):
                 with (patch.object(dog, "picture_answer", return_value="REINDEER"),
                       patch.object(dog, "chat", return_value=reply), patch("lab.finish_test.travel_forward") as walk):
                     with self.assertRaises(ValueError):
-                        dog.visit(self.standing_dog(), lambda: b"photo", 1, time.monotonic()+30)
+                        dog.visit(self.seated_dog(), lambda: b"photo", 1, time.monotonic()+30)
                 walk.assert_not_called()
 
     def test_operator_pause_during_model_call_prevents_travel(self):
@@ -264,7 +341,25 @@ class OrchardTests(unittest.TestCase):
             with (patch.object(dog, "picture_answer", return_value="REINDEER"),
                   patch.object(dog, "chat", side_effect=pause_and_reply), patch("lab.finish_test.travel_forward") as walk):
                 with self.assertRaisesRegex(RuntimeError, "Paused"):
-                    dog.visit(self.standing_dog(), lambda: b"photo", 1, time.monotonic()+30)
+                    dog.visit(self.seated_dog(), lambda: b"photo", 1, time.monotonic()+30)
             walk.assert_not_called()
         finally:
             car.runtime.reset(token)
+
+    def test_operator_pause_during_seated_capture_prevents_standing_and_tool_dispatch(self):
+        body = self.seated_dog()
+        board = Mock()
+        token = car.runtime.set(board)
+        self.addCleanup(car.runtime.reset, token)
+        def take_photo():
+            board.check_running.side_effect = InterruptedError("Paused")
+            return b"deer"
+        with (patch.object(dog, "picture_answer") as vision, patch.object(dog, "chat") as model,
+              patch("lab.finish_test.travel_forward") as walk):
+            with self.assertRaisesRegex(InterruptedError, "Paused"):
+                dog.visit(body, take_photo, 1, time.monotonic() + 30)
+        body.set_posture.assert_called_once_with("sit")
+        body.dog.read_distance_fresh.assert_not_called()
+        vision.assert_not_called()
+        model.assert_not_called()
+        walk.assert_not_called()

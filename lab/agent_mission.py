@@ -3,6 +3,7 @@
 import argparse
 import json
 import math
+import os
 from pathlib import Path
 import re
 import signal
@@ -79,6 +80,12 @@ def observe(args, frame):
 def control_command(args, *command):
     prefix = [str(args.controller)]
     if args.hardware:
+        continuous = getattr(args, "circle_patrol", False) or getattr(args, "trajectory_patrol", False)
+        if (continuous and command and command[0] in {"circle", "trajectory", "sonar"}
+                and sys.platform.startswith("qnx")):
+            # Both the driving loop and its parked echo timer need precedence over Qwen.
+            cpu = (os.cpu_count() or 1) - 1
+            prefix = ["on", "-C", str(cpu), "-p", "12r", *prefix]
         prefix.extend(("--hardware", "--arm", "--hat", args.hat))
         if args.config is not None:
             prefix.extend(("--config", str(args.config)))

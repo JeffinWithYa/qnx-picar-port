@@ -17,14 +17,6 @@ from lab.orchard_patrol import chat, emit, picture_answer, time_left
 INSPECTION_SECONDS = 210
 
 
-def look_at_floor(body, side, pitch=-6):
-    # Standing raises the camera above the low exhibit. Tilt the head only
-    # for photography; the forward sonar must be level for walking.
-    yaw = body.HEAD[side][0]
-    body._head([yaw, 0, pitch])
-    time.sleep(body.settle)
-
-
 @dataclass(frozen=True)
 class Inspection:
     message: str
@@ -43,16 +35,8 @@ class InspectionStation:
         self.yaw = self.pitch = 0
 
     def inspect(self, photo, port, deadline, *, measured_cm=None, log_tilt_only=False):
-        def inspect_exhibit(body):
-            time_left(deadline)
-            if measured_cm is not None:
-                body._head(body.HEAD["ahead"])
-                parked = stable_range(body)
-                if parked is None or abs(parked - measured_cm) > 7:
-                    return Inspection(f"Held. Parked sonar {parked} cm does not match "
-                                      f"the measured lane ({measured_cm} cm).")
-            return visit(body, photo, port, deadline, log_tilt_only=log_tilt_only)
-        return self.perform(inspect_exhibit)
+        return self.perform(lambda body: visit(body, photo, port, deadline, measured_cm=measured_cm,
+                                               log_tilt_only=log_tilt_only))
 
     @contextmanager
     def connected(self):
@@ -109,29 +93,39 @@ class InspectionStation:
                            move_to, check_running)
                 return f"Camera sweep complete. Camera yaw {self.yaw}°, pitch {self.pitch}°."
 
-            def held():
+            def hold_reason():
                 check_running()
-                return body._touch() or any(not math.isfinite(angle) or abs(angle) > body.tilt_limit
-                                            for angle in (body.dog.pitch, body.dog.roll))
+                touch = body._touch()
+                if touch:
+                    return f"PiDog held on touch ({touch})."
+                pitch, roll = body.dog.pitch, body.dog.roll
+                if any(not math.isfinite(angle) or abs(angle) > body.tilt_limit for angle in (pitch, roll)):
+                    return f"PiDog held on tilt (pitch {pitch:.1f}°, roll {roll:.1f}°, limit {body.tilt_limit:g}°)."
+                return None
 
-            if held():
-                return "PiDog held on touch or tilt."
+            if reason := hold_reason():
+                return reason
             if action == "howl":
+                emit("action", "PiDog is starting the howl gesture.")
                 result = body.trick("howl")
                 self.yaw = self.pitch = 0
                 return result
+            if action == "push_ups":
+                emit("action", "Preparing to stand for two push-ups.")
             body.set_posture("stand")
             check_running()
             # The front sonar is on the camera head. Level it even if PiDog
             # was already standing when the operator last panned the camera.
             body._head(body.HEAD["ahead"])
             self.yaw = self.pitch = 0
-            if held():
-                return "PiDog held on touch or tilt."
+            if reason := hold_reason():
+                return reason
             if action == "push_ups":
+                emit("action", "Starting push-up 1 of 2.")
                 body.trick("push_up")
-                if held():
-                    return "Completed one push-up. PiDog held on touch or tilt."
+                if reason := hold_reason():
+                    return f"Completed one push-up. {reason}"
+                emit("action", "Completed push-up 1. Starting push-up 2 of 2.")
                 body.trick("push_up")
                 return "Completed two push-ups."
             if action in {"left", "right"}:
@@ -139,8 +133,8 @@ class InspectionStation:
             distance = stable_range(body)
             if distance is None or distance <= body.clearance:
                 return "PiDog held. Forward sonar could not confirm a clear path."
-            if held():
-                return "PiDog held on touch or tilt."
+            if reason := hold_reason():
+                return reason
             return body.walk("forward", 1)
 
     def close(self):
@@ -168,7 +162,7 @@ def request_travel(port, distance_cm, start_cm, deadline):
         "description": "Walk the requested distance toward the stationary wooden deer.",
         "parameters": parameters,
     }}
-    prompt = (f"The wooden deer is centered. Forward sonar reads {start_cm:.1f} cm. "
+    prompt = (f"The wooden deer is straight ahead. Seated sonar measured {start_cm:g} cm. "
               f"Leave 10 cm and call travel_forward with distance_cm={distance_cm:g}.")
     reply = chat(port, [{"role": "user", "content": prompt}], time_left(deadline),
                  tools=[tool], tool_choice="required", parallel_tool_calls=False, max_tokens=64,
@@ -197,65 +191,55 @@ def request_travel(port, distance_cm, start_cm, deadline):
     return distance_cm
 
 
-def visit(body, photo, port, deadline, *, log_tilt_only=False):
-    from lab.finish_test import MAX_RANGE_CM, STANDOFF_CM
+def visit(body, photo, port, deadline, *, measured_cm=None, log_tilt_only=False):
+    from lab.finish_test import MAX_RANGE_CM, STANDOFF_CM, travel_forward
 
+    # PidogBody applies its calibrated pitch compensation to HEAD["ahead"] while seated.
     time_left(deadline)
-    body.set_posture("stand")
-    for sides in (("ahead", "left", "right"), ("ahead",)):
-        heading = None
-        try:
-            for side in sides:
-                time_left(deadline)
-                look_at_floor(body, side)
-                answer = picture_answer(port, photo(),
-                    "Which wooden ornament is in the foreground? Choose REINDEER, TREE, or OTHER.",
-                    time_left(deadline), ("REINDEER", "TREE", "OTHER"))
-                emit("vision", f"Foreground of {side} view: {answer}")
-                if answer == "REINDEER":
-                    heading = side
-                    break
-        finally:
-            # The sonar moves with the camera. Always measure with the head level.
-            body._head(body.HEAD["ahead"])
-        time_left(deadline)
-        if heading is None:
-            return Inspection("Parked. PiDog could not confirm the wooden deer.")
-        if body._touch():
-            return Inspection("Parked on touch.")
-        pitch, roll = getattr(body.dog, "pitch", None), getattr(body.dog, "roll", None)
-        if any(type(a) not in (int, float) or not math.isfinite(a) for a in (pitch, roll)):
-            tilt_event = f"IMU reading unavailable (pitch {pitch}, roll {roll})."
-        elif max(abs(pitch), abs(roll)) > body.tilt_limit:
-            tilt_event = (f"IMU tilt limit exceeded (pitch {pitch:.1f}, roll {roll:.1f}, "
-                          f"limit {body.tilt_limit:g} degrees).")
-        else:
-            tilt_event = None
-        if tilt_event:
-            emit("imu", tilt_event)
-            if not log_tilt_only:
-                return Inspection("Parked. " + tilt_event)
-        start_cm = stable_range(body)
-        time_left(deadline)
-        if start_cm is None:
-            return Inspection("Held. Forward sonar could not confirm a stable range.")
-        if heading == "ahead":
-            break
-        if start_cm <= body.clearance:
-            return Inspection("Parked. PiDog could not safely align with the wooden deer.")
-        emit("action", f"Turning {heading} to center the wooden deer.")
-        body.turn(heading, 1)
-
+    if body._touch():
+        return Inspection("Parked on touch.")
+    body.set_posture("sit")
+    time_left(deadline)
+    body._head(body.HEAD["ahead"])
+    time_left(deadline)
+    frame = photo()
+    time_left(deadline)
+    start_cm = body.dog.read_distance_fresh()
+    time_left(deadline)
+    if type(start_cm) not in (int, float) or not math.isfinite(start_cm) or start_cm <= 0:
+        return Inspection("Held. Seated sonar did not return a valid echo.")
     if start_cm > MAX_RANGE_CM or start_cm < STANDOFF_CM:
-        return Inspection(f"Held. Forward sonar {start_cm:.1f} cm is outside the "
+        return Inspection(f"Held. Seated sonar {start_cm:.2f} cm is outside the "
                           f"{STANDOFF_CM}–{MAX_RANGE_CM} cm exhibit range.")
-    distance_cm = round(start_cm - STANDOFF_CM, 1)
-    emit("result", f"Initial standing sonar {start_cm:.1f} cm. "
-         f"Planned travel {distance_cm:.1f} cm for a {STANDOFF_CM} cm gap.")
-    if distance_cm > 0:
-        distance_cm = request_travel(port, distance_cm, start_cm, deadline)
+    if measured_cm is not None and abs(start_cm - measured_cm) > 7:
+        return Inspection(f"Held. Seated sonar {start_cm:.2f} cm does not match "
+                          f"the measured lane ({measured_cm} cm).")
+    answer = picture_answer(port, frame,
+        "Which wooden ornament is in the foreground? Choose REINDEER, TREE, or OTHER.",
+        time_left(deadline), ("REINDEER", "TREE", "OTHER"))
+    emit("vision", f"Foreground of seated forward view: {answer}")
     time_left(deadline)
-    from lab.finish_test import travel_forward
+    if answer != "REINDEER":
+        return Inspection("Parked. PiDog could not confirm the wooden deer straight ahead.")
+    if body._touch():
+        return Inspection("Parked on touch.")
+    pitch, roll = getattr(body.dog, "pitch", None), getattr(body.dog, "roll", None)
+    if any(type(a) not in (int, float) or not math.isfinite(a) for a in (pitch, roll)):
+        tilt_event = f"IMU reading unavailable (pitch {pitch}, roll {roll})."
+    elif max(abs(pitch), abs(roll)) > body.tilt_limit:
+        tilt_event = (f"IMU tilt limit exceeded (pitch {pitch:.1f}, roll {roll:.1f}, "
+                      f"limit {body.tilt_limit:g} degrees).")
+    else:
+        tilt_event = None
+    if tilt_event:
+        emit("imu", tilt_event)
+        if not log_tilt_only:
+            return Inspection("Parked. " + tilt_event)
+    distance_cm = round(start_cm - STANDOFF_CM, 2)
+    emit("result", f"Seated sonar {start_cm:.2f} cm. "
+         f"Planned travel {distance_cm:.2f} cm for a {STANDOFF_CM} cm gap.")
+    distance_cm = request_travel(port, distance_cm, start_cm, deadline)
+    time_left(deadline)
     return travel_forward(body, distance_cm, start_cm, deadline, log_tilt_only=log_tilt_only)
 
 

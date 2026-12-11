@@ -6,6 +6,7 @@
 > - Explain how QNX connects the program to the robot’s sensors and motors.
 > - Verify that PiCar and PiDog complete a shared mission.
 > - Deliver a motor configuration update to PiCar over the network and verify rollback.
+> - Verify that the ultrasonic controller stops PiCar after the local AI agent crashes.
 
 We ported the driving and sensor controls from SunFounder’s original PiCar-X kit libraries to QNX 8. On Raspberry Pi OS, the **PiCar-X** Python library provides car commands such as `set_dir_servo_angle(10)`. It uses SunFounder’s **Robot HAT** library to send that steering command to the servo through the add-on board. Our port keeps familiar Python calls and implements the hardware access through QNX device services.
 
@@ -1448,3 +1449,70 @@ On the same V4 car, a guarded forward request of 64 produced **32% commanded dut
 [^5]: [Mender 5.2.0 single-file Update Module source](https://github.com/mendersoftware/mender/blob/5.2.0/support/modules/single-file)
 [^6]: [Mender Artifact signing and on-device verification](https://docs.mender.io/artifact-creation/sign-and-verify)
 [^7]: [Mender managed deployments and phased rollouts](https://docs.mender.io/overview/deployment)
+
+## 16. Stop PiCar after the agent crashes
+
+> ### Learning outcomes
+>
+> - Inject a fault into PiCar’s local AI agent during a forward drive.
+> - Trace an ultrasonic stop from a QNX timer pulse to zero motor duty.
+> - Use the agent’s exit and the sonar sample to establish which happened first.
+
+Give the agent a task to drive straight ahead for up to **30 seconds**. One second after the native controller first applies forward duty, the demo runner kills the agent. Introduce a flat obstacle **after** the runner confirms the exit. PiCar should stop when its front sonar reads **25 cm or less**, even with the agent gone.
+
+### Rehearse the sequence
+
+Build and deploy the current controller and Python files together using chapter 3. On the board, start with simulated motors and a fixed tool choice. The runner starts a real agent process and a separate `picar-native` process. The simulated path starts clear at 85 cm and presents an obstacle at 20 cm about five seconds into the drive. [Build and deploy](#3-build-and-deploy-the-qnx-transport) · [Demo runner](../lab/fault_demo.py) · [Agent](../lab/vision_agent.py)
+
+```sh
+cd ~/picar-qnx
+python3 -m lab.fault_demo --replay
+```
+
+For a control run, keep the simulated path clear. The agent still dies, but PiCar should end the drive at the 30-second limit. Expect `reason=deadline` and an inconclusive obstacle test. This gives you a way to distinguish the two stops without driving the wheels.
+
+```sh
+python3 -m lab.fault_demo --replay --scenario clear
+```
+
+For a workstation rehearsal, run these commands from the repository root in Linux or WSL. The host controller uses the same obstacle decision with simulated motor and sensor I/O.
+
+```sh
+make host-native
+python3 -m lab.fault_demo --controller ./build/picar-native-host --replay
+```
+
+### Run the drive on PiCar
+
+1. Start the chapter 13 Qwen server on PiCar’s loopback port 8085. The agent takes a text task in this exercise. From the deployed directory, run `python3 -m lab.fault_demo` to try the live model with simulated motors first. [Local model setup](#13-give-the-picar-a-local-llm-mission)
+2. Use a level floor and the cliff thresholds you measured for it. Check the front sonar with `./picar-native --hardware sonar` at a clear distance and with a flat board inside 25 cm. Set up a clear, straight path with a reflecting surface ahead and keep the HAT power switch within reach. Stop other motion programs and select the HAT revision fitted to the car. [Sonar exercise](#6-time-an-ultrasonic-echo-with-qnx-gpio)
+3. Run the command below. Wait for `event=agent_exit` before sliding the board into the beam from the side, within 25 cm and clear of the wheels. Watch the wheels stop. Remove the board and confirm that the car stays stopped. Ctrl+C ends a trial early.
+
+```sh
+python3 -m lab.fault_demo --hardware --arm --hat v4 --config "$HOME/floor.conf"
+```
+
+| Evidence in order | What to check |
+| --- | --- |
+| `event=moving` | The native controller applied forward motor duty. The request is 30% before the board’s speed policy. On the floor, check that the wheels turn. |
+| `event=agent_exit` | The runner confirmed that its own agent PID died from `SIGKILL`. The model server has a separate PID and can serve the next trial. |
+| `event=stopped reason=obstacle` | The controller issued zero motor duty. Read `range_cm` and the monotonic `sample_ns` from the sonar check that triggered the stop. |
+| `result=PASS` | Check that `sample_ns` exceeds the exit line’s `confirmed_ns`. On hardware, also record whether the wheels stopped before reaching the board. |
+
+If Qwen chooses `hold`, the runner leaves the car parked. Once a drive begins, a missing echo, a cliff reading or an expired movement budget can each stop PiCar. An obstacle already in the beam at startup tests the guard before motion. Reposition the board and start a fresh run to test the post-crash case.
+
+**Verified simulator run.** With live Qwen3.5-0.8B (Q8_0) and simulated robot I/O on Linux, the runner confirmed the agent’s exit at `80475663273` ns. The obstacle check began at `84371386971` ns and produced `result=PASS post_fault_obstacle_cm=20`.
+
+### Follow the QNX timer pulse
+
+The agent requests motion once. The controller owns the GPIO readings, motor writes and time budget in a separate address space. In the runner, Python’s `agent.kill()` uses POSIX `kill()` to send `SIGKILL` to that child PID. `agent.wait()` confirms the exit. The controller receives its next wakeup directly from QNX. [QNX process isolation](https://www.qnx.com/developers/docs/8.0/com.qnx.doc.neutrino.sys_arch/topic/kernel_THREADSANDPRO.html) · [QNX kill()](https://www.qnx.com/developers/docs/8.0/com.qnx.doc.neutrino.lib_ref/topic/k/kill.html)
+
+```cpp native/lab.cpp
+sigevent event{};
+SIGEV_PULSE_INIT(&event, connection_, -1, _PULSE_CODE_MINAVAIL, 0);
+if (timer_create(CLOCK_MONOTONIC, &event, &timer_) == -1) {
+    fail("timer_create");
+}
+```
+
+On QNX the controller arms this timer with `timer_settime()` for a 100 ms interval. Each pulse wakes `MsgReceivePulse()` on the controller’s private channel. The controller samples sonar and floor reflectance, decides whether another drive update is allowed, and calls `car.stop()` when a check trips. The 100 ms interval is the requested sampling period. The distance the car rolls after a stop command also depends on the chassis and floor. [Feedback loop](../native/lab.cpp) · [Obstacle decision and motor stop](../native/control.cpp) · [QNX timer_create()](https://www.qnx.com/developers/docs/8.0/com.qnx.doc.neutrino.lib_ref/topic/t/timer_create.html) · [QNX MsgReceivePulse()](https://www.qnx.com/developers/docs/8.0/com.qnx.doc.neutrino.lib_ref/topic/m/msgreceivepulse.html)

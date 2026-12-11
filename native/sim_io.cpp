@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 #include "control.hpp"
 
+#include <algorithm>
 #include <stdexcept>
 #include <utility>
 
@@ -26,6 +27,17 @@ public:
             if (scenario_ == "cliff" && bytes[0] == 0x17) {
                 selected_ = 380;
             }
+            if (scenario_ == "floor-dip" && channel < 3 && (samples_ == 4 || samples_ == 5)) {
+                // Two consecutive measurements captured as the exhibit car braked.
+                constexpr Counts first{51, 191, 429}, second{42, 58, 424};
+                selected_ = (samples_ == 4 ? first : second)[channel];
+            }
+            if (scenario_ == "floor-drop" && samples_ == 4 && channel == 0) {
+                selected_ = 40;
+            }
+            if (scenario_ == "floor-drop" && samples_ >= 7 && channel == 2) {
+                selected_ = 38;
+            }
             high_ = true;
         }
     }
@@ -45,7 +57,12 @@ public:
             return std::nullopt;
         }
         ++samples_;
-        if (scenario_ == "obstacle" && samples_ >= 4) {
+        if (scenario_ == "approaching") {
+            constexpr std::array<double, 4> ranges{35, 25, 20.01, 20};
+            return ranges[std::min(samples_, 4u) - 1];
+        }
+        if ((scenario_ == "obstacle" && samples_ >= 4) ||
+            (scenario_ == "demo-obstacle" && samples_ >= 50)) {
             return 20.0;
         }
         return 85.0;
@@ -61,10 +78,11 @@ private:
 
 std::unique_ptr<Io> simulated_io(std::string scenario)
 {
-    if (scenario != "clear" && scenario != "obstacle" && scenario != "cliff"
+    if (scenario != "clear" && scenario != "obstacle" && scenario != "approaching" && scenario != "demo-obstacle" && scenario != "cliff"
+        && scenario != "floor-dip" && scenario != "floor-drop"
         && scenario != "tape-gap" && scenario != "bare-floor"
         && scenario != "no-echo") {
-        throw std::invalid_argument("unknown scenario; use clear, obstacle, cliff, no-echo, tape-gap or bare-floor");
+        throw std::invalid_argument("unknown scenario; see --help");
     }
     return std::make_unique<SimIo>(std::move(scenario));
 }

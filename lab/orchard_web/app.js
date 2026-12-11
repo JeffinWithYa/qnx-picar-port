@@ -4,6 +4,87 @@ const cards = new Map();
 const controls = new Map();
 const lastObservation = new Map();
 let recording = null;
+const stages = {
+  full: ["picar", "pidog"], patrol: ["picar"], detect: ["picar"],
+  handoff: ["picar", "pidog"], inspect: ["pidog"], howl: ["pidog"]
+};
+let demoPending = false, demoMessage = "";
+let howlContext, howlBuffer, howlAfter = null;
+
+function stageReady(stage) {
+  return stages[stage].every((name, index) => {
+    const state = controls.get(name)?.state;
+    return cards.get(name)?.dataset.online === "true" && (index === 0
+      ? state?.demo_ready && state.demo_stages.includes(stage) : state?.demo_arm_ready);
+  });
+}
+
+function updateDemo() {
+  for (const button of document.querySelectorAll("[data-stage]"))
+    button.disabled = demoPending || !stageReady(button.dataset.stage);
+  document.querySelector("#demo-status").textContent = demoMessage || (stageReady("full")
+    ? "Ready. Position both robots and the prop. The full demo calls PiDog once after 20 seconds."
+    : "A full take needs both robots parked in Agent mode. Use Pause both robots before resetting.");
+}
+
+async function prepareHowl() {
+  howlContext ??= new AudioContext();
+  await howlContext.resume();
+  if (!howlBuffer) {
+    const response = await fetch("/howl.mp3");
+    if (!response.ok) throw new Error("Howl file unavailable");
+    howlBuffer = await howlContext.decodeAudioData(await response.arrayBuffer());
+  }
+  const response = await fetch("/api/pidog/state", {signal:AbortSignal.timeout(5500)});
+  if (!response.ok) throw new Error("PiDog disconnected");
+  const state = await response.json();
+  howlAfter = state.events.at(-1)?.time ?? 0;
+}
+
+function playHowlCue(events) {
+  if (howlAfter === null) return;
+  for (const event of events) {
+    if (event.time <= howlAfter) continue;
+    if (event.kind === "action" && event.text === "PiDog is starting the howl gesture.") {
+      howlAfter = null;
+      const source = howlContext.createBufferSource();
+      source.buffer = howlBuffer;
+      source.connect(howlContext.destination);
+      source.start();
+      demoMessage = "PiDog started the howl gesture. Playing the howl on this laptop.";
+      return;
+    }
+    if (event.kind === "state" && event.text === "Paused") howlAfter = null;
+    if (howlAfter === null) return;
+  }
+}
+
+let demoRevision = 0;
+async function startDemo(button) {
+  const stage = button.dataset.stage;
+  if (demoPending || !stageReady(stage)) return;
+  const revision = ++demoRevision;
+  demoPending = true;
+  demoMessage = "Starting " + button.textContent.toLowerCase() + "…";
+  updateDemo();
+  let audioNote = "";
+  try {
+    if (stages[stage].includes("pidog")) {
+      try { await prepareHowl(); }
+      catch { howlAfter = null; audioNote = " Laptop audio is unavailable."; }
+    }
+    if (revision !== demoRevision) { howlAfter = null; return; }
+    await send(stages[stage][0], "demo", JSON.stringify({stage}), "application/json");
+    demoMessage = button.textContent + " requested. Follow the robot activity below." + audioNote;
+  } catch (error) {
+    howlAfter = null;
+    demoMessage = error.message;
+  } finally {
+    await Promise.all(stages[stage].map(refresh));
+    demoPending = false;
+    updateDemo();
+  }
+}
 
 async function send(robot, route, body, type) {
   const response = await fetch("/api/"+robot+"/"+route, {method:"POST",
@@ -148,6 +229,7 @@ async function refresh(robot) {
     const s=await r.json();
     if (revision !== control.revision) return;
     control.state = s;
+    if (robot === "pidog") playHowlCue(s.events);
     c.dataset.online="true";status.textContent=s.status;
     c.querySelector(".objective p").textContent=s.objective;activity(c,s.events);
     const note=s.events.filter(e=>e.kind==="observation").at(-1);
@@ -164,7 +246,8 @@ async function refresh(robot) {
     c.dataset.online="false";status.textContent="Disconnected";feed.textContent="Feed offline";img.removeAttribute("src");
   }
   updateControls(robot);
-  control.timer = setTimeout(()=>refresh(robot),1300);
+  updateDemo();
+  control.timer = setTimeout(()=>refresh(robot),robot === "pidog" && howlAfter !== null ? 300 : 1300);
 }
 
 async function postControl(robot, route, payload, acknowledgement) {
@@ -186,6 +269,7 @@ async function postControl(robot, route, payload, acknowledgement) {
 }
 
 async function command(robot, text) {
+  if (text.toLowerCase().trim() === "pause") { ++demoRevision; howlAfter = null; }
   const out=cards.get(robot).querySelector("output");
   try {
     await send(robot,"command",JSON.stringify({text}),"application/json");
@@ -194,6 +278,8 @@ async function command(robot, text) {
   }
   catch(error) {out.textContent=error.message;throw error;}
 }
+for (const button of document.querySelectorAll("[data-stage]"))
+  button.onclick = () => startDemo(button);
 for(const robot of robots) {
   const card=document.querySelector("#robot").content.firstElementChild.cloneNode(true);
   cards.set(robot,card);document.querySelector("#robots").append(card);

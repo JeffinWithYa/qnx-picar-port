@@ -24,15 +24,22 @@ def qos():
     return QoSProfile(depth=1)
 
 
+class StationDeclined(RuntimeError):
+    """PiDog received the ROS request and returned an unsuccessful inspection."""
+
+
 class StationClient:
-    def __init__(self, node, live, inspection=False):
+    def __init__(self, node, live, inspection=False, *, arm_inspection=False):
         self.node = node
         if inspection:
             from lab.orchard_station import INSPECTION_SECONDS
             self.timeout = INSPECTION_SECONDS + 20
         else:
             self.timeout = 6
-        self.client = node.create_client(Trigger, service(live, inspection), qos_profile=qos())
+        name = service(live, inspection)
+        if arm_inspection:
+            name = service(live, True) + "/arm"
+        self.client = node.create_client(Trigger, name, qos_profile=qos())
 
     def ready(self):
         return self.client.service_is_ready()
@@ -58,7 +65,7 @@ class StationClient:
                 self.client.remove_pending_request(future)
         result = future.result()
         if not result.success:
-            raise RuntimeError(result.message)
+            raise StationDeclined(result.message)
         print(f"PiDog acknowledged completion in {time.monotonic()-started:.2f}s: {result.message}", flush=True)
         return result.message
 

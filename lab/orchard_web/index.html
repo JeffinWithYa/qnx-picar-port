@@ -1,9 +1,19 @@
 <!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Orchard patrol · QNX robots</title><link rel="stylesheet" href="/style.css"><script type="module" src="/app.js"></script></head>
-<body><main><header class="top"><div><h1>Orchard patrol</h1><p>QNX multi-robot mission control</p></div>
+<title>PiDog + PiCar Patrol · QNX robots</title><link rel="stylesheet" href="/style.css"><script type="module" src="/app.js"></script></head>
+<body><main><header class="top"><div><h1>PiDog + PiCar Patrol</h1><p>QNX multi-robot mission control</p></div>
 <div class="header-actions"><label><input type="checkbox" id="read-aloud"> Read observations aloud</label>
 <button id="pause" type="button">Ⅱ &nbsp; Pause both robots</button></div></header>
+<section class="demo" aria-labelledby="demo-title">
+  <div class="demo-head"><h2 id="demo-title">Reindeer demo</h2><a href="/demo-runbook.md" download>Download runbook (.md)</a></div>
+  <div class="demo-actions"><button class="send" type="button" data-stage="full" disabled>Start full demo</button>
+    <button type="button" data-stage="patrol" disabled>Patrol only</button>
+    <button type="button" data-stage="detect" disabled>Detect deer</button>
+    <button type="button" data-stage="handoff" disabled>Send ROS handoff</button>
+    <button type="button" data-stage="inspect" disabled>Approach and howl</button>
+    <button type="button" data-stage="howl" disabled>Howl only</button></div>
+  <p id="demo-status" role="status">Connecting to the robots…</p>
+</section>
 <div id="robots"></div><p id="notice" role="status"></p></main>
 <template id="robot"><section class="robot"><header class="robot-head"><h2></h2><span class="status">Connecting</span></header>
 <div class="feed"><img alt=""><span class="feed-label">Waiting for camera</span></div>

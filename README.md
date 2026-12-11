@@ -8,7 +8,8 @@ can use the compatibility API `from picarx import Picarx`.
 Start with the [browser codelab](https://jeffinwithya.github.io/qnx-picar-port/)
 for flashing, native C++ deployment, a chapter per peripheral, a hands-on
 camera driver lab, an on-device llama.cpp mission, ROS 2 coordination with PiDog,
-and a [Mender configuration update with verified rollback](docs/codelab.md#15-update-picar-motor-duty-over-the-air-with-mender).
+a [Mender configuration update with verified rollback](docs/codelab.md#15-update-picar-motor-duty-over-the-air-with-mender),
+and a [30-second drive that tests the ultrasonic stop after an agent crash](docs/codelab.md#16-stop-picar-after-the-agent-crashes).
 The [compatibility matrix](docs/compatibility.md) tracks physical coverage.
 
 On a Raspberry Pi 5 running QNX 8.0, the Robot HAT V4 bench test verified

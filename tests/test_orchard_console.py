@@ -11,15 +11,60 @@ from urllib.request import Request, urlopen
 
 from lab.orchard_console import Board, ControlConflict, serve_board
 from lab.orchard_dashboard import DashboardServer
-from lab.orchard_node import dispatch, handle_control, inspection_frame, main
+from lab.orchard_node import (DEMO_SUMMON_SECONDS, dispatch, handle_control, inspection_frame,
+                             inspection_runner, main, run_demo_stage)
 from lab.orchard_patrol import describe_scene, runtime
 
 
 class InspectionOptionsTests(unittest.TestCase):
+    def test_model_patrol_can_resume_an_existing_handoff(self):
+        argv = ["node", "picar", "--camera", "camera", "--qwen-port", "8088",
+                "--start-paused", "--trajectory-patrol", "--continue-after-handoff"]
+        with patch("sys.argv", argv), patch("lab.orchard_node.run") as run:
+            main()
+        args = run.call_args.args[0]
+        self.assertTrue(args.trajectory_patrol and args.start_paused and args.continue_after_handoff)
+        self.assertFalse(args.circle_patrol)
+
+    def test_trajectory_options_reject_incompatible_patrols(self):
+        for role, flags in (("pidog", ["--trajectory-patrol"]), ("picar", ["--continue-after-handoff"]),
+                            ("picar", ["--trajectory-patrol", "--circle-patrol"]),
+                            ("picar", ["--trajectory-patrol", "--first-leg-seconds", "1"])):
+            argv = ["node", role, "--camera", "camera", "--qwen-port", "8088", *flags]
+            with (self.subTest(argv=argv), patch("sys.argv", argv), patch("sys.stderr", new_callable=StringIO),
+                  self.assertRaises(SystemExit) as rejected):
+                main()
+            self.assertEqual(rejected.exception.code, 2)
+
+    def test_circle_patrol_can_start_paused_and_is_opt_in(self):
+        common = ["node", "picar", "--camera", "camera", "--qwen-port", "8088", "--start-paused"]
+        for flags, circle in [([], False), (["--circle-patrol"], True)]:
+            with (self.subTest(flags=flags), patch("sys.argv", common + flags),
+                  patch("lab.orchard_node.run") as run):
+                main()
+                args = run.call_args.args[0]
+                self.assertTrue(args.start_paused)
+                self.assertEqual(args.circle_patrol, circle)
+                self.assertIsNone(args.first_leg_seconds)
+
+    def test_circle_patrol_rejects_pidog_and_the_short_first_leg(self):
+        for role, extra in [("pidog", []), ("picar", ["--first-leg-seconds", "1"])]:
+            argv = ["node", role, "--camera", "camera", "--qwen-port", "8088",
+                    "--start-paused", "--circle-patrol", *extra]
+            with (self.subTest(role=role, extra=extra), patch("sys.argv", argv),
+                  patch("sys.stderr", new_callable=StringIO), patch("lab.orchard_node.run") as run,
+                  self.assertRaises(SystemExit) as rejected):
+                main()
+            self.assertEqual(rejected.exception.code, 2)
+            run.assert_not_called()
+
     def test_log_tilt_only_requires_the_single_pidog_demo(self):
         common = ["--camera", "camera", "--qwen-port", "8087", "--log-tilt-only"]
         for role, options in (("pidog", []), ("pidog", ["--start-paused"]),
-                              ("pidog", ["--test-finish-from-cm", "135"]), ("picar", ["--inspect-once"])):
+                              ("pidog", ["--test-finish-from-cm", "135"]), ("picar", ["--inspect-once"]),
+                              ("picar", ["--inspect-on-handoff-once"]),
+                              ("pidog", ["--inspect-on-handoff-once", "--inspect-once"]),
+                              ("pidog", ["--inspect-on-handoff-once", "--test-finish-from-cm", "135"])):
             with (self.subTest(role=role, options=options), patch("sys.argv", ["node", role, *common, *options]),
                   patch("sys.stderr", new_callable=StringIO), patch("lab.orchard_node.run") as run,
                   self.assertRaises(SystemExit) as rejected):
@@ -31,6 +76,61 @@ class InspectionOptionsTests(unittest.TestCase):
             main()
         args = run.call_args.args[0]
         self.assertTrue(args.inspect_once and args.log_tilt_only)
+
+    def test_handoff_can_be_staged_paused_without_starting_an_inspection(self):
+        with (patch("sys.argv", ["node", "pidog", "--camera", "camera", "--qwen-port", "8087",
+                                "--inspect-on-handoff-once", "--log-tilt-only", "--start-paused"]),
+              patch("lab.orchard_node.run") as run):
+            main()
+        args = run.call_args.args[0]
+        self.assertTrue(args.start_paused and args.inspect_on_handoff_once and args.log_tilt_only)
+        self.assertFalse(args.inspect_once)
+
+    def test_only_first_eligible_handoff_uses_override_and_pauses(self):
+        board, station = Board("pidog", None), Mock()
+        visit = inspection_runner(board, station, SimpleNamespace(
+            inspect_on_handoff_once=True, log_tilt_only=True, qwen_port=8087))
+        board.paused = True
+        self.assertFalse(visit(handoff=True).arrived)
+        board.resume()
+        board.request_mode("manual")
+        self.assertFalse(visit(handoff=True).arrived)
+        board.finish_mode_change("manual")
+        self.assertFalse(visit(handoff=True).arrived)
+        station.inspect.assert_not_called()
+        board.request_mode("agent")
+        board.finish_mode_change("agent")
+        visit()  # Ordinary dashboard request.
+        self.assertFalse(station.inspect.call_args.kwargs["log_tilt_only"])
+        self.assertFalse(board.paused)
+        visit(handoff=True)
+        self.assertTrue(station.inspect.call_args.kwargs["log_tilt_only"])
+        self.assertTrue(board.paused)
+        board.resume()
+        self.assertFalse(visit(handoff=True).arrived)
+        self.assertEqual(station.inspect.call_count, 2)
+        visit()
+        self.assertFalse(station.inspect.call_args.kwargs["log_tilt_only"])
+
+    def test_failed_handoff_consumes_arm_and_ordinary_handoffs_remain_repeatable(self):
+        board, station = Board("pidog", None), Mock()
+        station.inspect.side_effect = RuntimeError("camera disconnected")
+        args = SimpleNamespace(inspect_on_handoff_once=True, log_tilt_only=False, qwen_port=8087)
+        visit = inspection_runner(board, station, args)
+        with self.assertRaisesRegex(RuntimeError, "camera disconnected"):
+            visit(handoff=True)
+        self.assertTrue(board.paused)
+        board.resume()
+        self.assertFalse(visit(handoff=True).arrived)
+        station.inspect.assert_called_once()
+        station.inspect.side_effect = None
+        args.inspect_on_handoff_once = False
+        ordinary = inspection_runner(board, station, args)
+        ordinary(handoff=True)
+        ordinary(handoff=True)
+        self.assertFalse(station.inspect.call_args.kwargs["log_tilt_only"])
+        self.assertEqual(station.inspect.call_count, 3)
+        self.assertFalse(board.paused)
 
 
 class DashboardTunnelTests(unittest.TestCase):
@@ -81,6 +181,79 @@ class DashboardControlTests(unittest.TestCase):
         with caught.exception as response:
             self.assertEqual(response.code, status)
             self.assertTrue(json.load(response)["error"])
+
+    def test_full_button_rearms_both_once_per_take_and_rejects_duplicate_clicks(self):
+        car, dog = self.boards["picar"], self.boards["pidog"]
+        car.demo_stages = ("full", "patrol", "detect", "handoff")
+        for board in (car, dog):
+            board.paused = True
+            board.record("state", "Paused")
+        args = SimpleNamespace(inspect_on_handoff_once=True, log_tilt_only=True, qwen_port=8087)
+        station = Mock()
+        visit = inspection_runner(dog, station, args)
+        sent = Event()
+        sent.set()  # Start after a previous successful take.
+
+        def simulate_patrol(_args, notify, check, *, handoff_sent, summon_after):
+            check()
+            self.assertFalse(handoff_sent.is_set())
+            self.assertEqual(summon_after, DEMO_SUMMON_SECONDS)
+            handoff_sent.set()
+            notify()
+            self.assertTrue(dog.paused)
+            dog.record("state", dog.idle_status())
+            return "Patrol finished"
+
+        for _ in range(2):
+            self.assertTrue(self.request("pidog", "state")["demo_arm_ready"])
+            self.assertTrue(self.request("picar", "demo", stage="full")["accepted"])
+            self.rejected(409, "picar", "demo", stage="full")
+            self.assertEqual(car.take(), ("demo", "full"))
+            self.rejected(409, "picar", "demo", stage="patrol")
+            with patch("lab.orchard_circle.run_trajectory", side_effect=simulate_patrol):
+                run_demo_stage("full", car, args, None, None, lambda **_: dog.arm_handoff(),
+                               lambda: visit(handoff=True), sent)
+            car.demo_busy = False
+            car.paused = True
+            car.record("state", "Paused")
+        self.assertEqual(station.inspect.call_count, 2)
+        self.assertTrue(station.inspect.call_args.kwargs["log_tilt_only"])
+        self.rejected(400, "picar", "demo", stage="howl")
+        self.request("picar", "demo", stage="detect")
+        self.request("picar", "command", text="pause")
+        self.assertEqual(car.take(), ("pause", "pause"))
+        self.assertIsNone(car.take())
+
+    def test_isolated_demo_stages_use_the_selected_hardware_path(self):
+        car, dog = self.boards["picar"], self.boards["pidog"]
+        args = SimpleNamespace(qwen_port=8088, log_tilt_only=True, live_camera=Mock(sequence=8))
+        args.live_camera.wait.return_value = (9, b"fresh frame")
+        arm, notify, visit, station, sent = Mock(), Mock(), Mock(), Mock(), Event()
+        with patch("lab.orchard_circle._find_deer", return_value="left") as detect:
+            self.assertIn("left", run_demo_stage("detect", car, args, None, None, arm, notify, sent))
+            detect.assert_called_once_with(8088, b"fresh frame", car.check_running)
+        with patch("lab.orchard_circle.run_trajectory") as patrol:
+            run_demo_stage("patrol", car, args, None, None, arm, notify, sent)
+            self.assertTrue(patrol.call_args.kwargs["handoff_sent"].is_set())
+            self.assertIsNone(patrol.call_args.kwargs["summon_after"])
+        arm.assert_not_called()
+        notify.assert_not_called()
+        run_demo_stage("handoff", car, args, None, None, arm, notify, sent)
+        arm.assert_called_once()
+        notify.assert_called_once()
+        run_demo_stage("howl", dog, args, station, visit, None, None, sent)
+        station.manual.assert_called_once_with("howl", dog.check_running)
+        visit.assert_not_called()
+        run_demo_stage("inspect", dog, args, station, visit, None, None, sent)
+        visit.assert_called_once_with(log_tilt_only=True)
+
+    def test_failed_arm_never_starts_the_patrol(self):
+        car = self.boards["picar"]
+        with patch("lab.orchard_circle.run_trajectory") as patrol:
+            with self.assertRaisesRegex(RuntimeError, "offline"):
+                run_demo_stage("full", car, None, None, None, Mock(side_effect=RuntimeError("offline")),
+                               Mock(), Event())
+            patrol.assert_not_called()
 
     def test_manual_routes_reach_only_the_selected_actuator_and_bypass_the_model(self):
         args, station = SimpleNamespace(), Mock()

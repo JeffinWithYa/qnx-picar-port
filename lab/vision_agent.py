@@ -151,9 +151,9 @@ def decode_plan(reply):
 
 
 
-def chat(port, messages, timeout, **options):
+def chat(port, messages, timeout, *, temperature=0, **options):
     request = Request(f"http://127.0.0.1:{port}/v1/chat/completions",
-                      json.dumps(dict(messages=messages, temperature=0, **options)).encode(),
+                      json.dumps(dict(messages=messages, temperature=temperature, **options)).encode(),
                       {"Content-Type": "application/json"})
     with urlopen(request, timeout=timeout) as response:
         data = json.loads(response.read(131073))
@@ -484,6 +484,8 @@ def main():
     parser.add_argument("--unit", type=int, choices=(3, 4), default=4)
     parser.add_argument("--mic", type=Path, default=Path("./picar-usb-mic"))
     parser.add_argument("--qwen-port", type=int, default=8085)
+    parser.add_argument("--fault-demo-agent", choices=("live", "replay"),
+                        help="request the guarded-forward demo tool through the supervisor")
     parser.add_argument("--whisper-port", type=int, default=8084)
     parser.add_argument("--duty", type=int, choices=range(1, 61), default=40)
     parser.add_argument("--budget", type=int, choices=range(1, 301), default=240)
@@ -492,6 +494,12 @@ def main():
     parser.add_argument("--task", help="one typed preview instead of the microphone")
     parser.add_argument("--image", type=Path, help="use a saved JPEG for a stationary replay")
     args = parser.parse_args()
+    if args.fault_demo_agent:
+        from lab.fault_demo import agent_request
+        try:
+            return agent_request(chat, args.qwen_port, args.fault_demo_agent)
+        except (OSError, ValueError) as error:
+            raise SystemExit(f"Agent held: {error}") from None
     if args.hardware and (args.image or args.task or not args.config or not args.config.is_file()):
         parser.error("hardware uses a live microphone, camera and measured --config")
     args.scenario = "clear"

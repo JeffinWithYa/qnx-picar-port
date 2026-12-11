@@ -14,6 +14,8 @@ import wave
 from lab.stage_voice import recognize
 
 ASSETS = Path(__file__).with_name("orchard_web")
+RUNBOOK = ASSETS / "demo-runbook.md"
+DEFAULT_HOWL = ASSETS.parents[2] / "pi_dog/pidog/sounds/howling.mp3"
 PORTS = {"picar": 18735, "pidog": 18740}
 FORMATS = {"index.html": "text/html", "style.css": "text/css", "app.js": "text/javascript",
            "microphone.js": "text/javascript"}
@@ -47,6 +49,17 @@ class Dashboard(BaseHTTPRequestHandler):
             self.send_error(403)
             return
         name = self.path.lstrip("/") or "index.html"
+        if name == "demo-runbook.md":
+            self.reply(RUNBOOK.read_bytes(), "text/markdown; charset=utf-8")
+            return
+        if name == "howl.mp3":
+            try:
+                content = self.server.howl_file.read_bytes()
+            except OSError:
+                self.send_error(404, "Start the dashboard with --howl-file pointing to howling.mp3")
+                return
+            self.reply(content, "audio/mpeg")
+            return
         if name in FORMATS:
             self.reply((ASSETS/name).read_bytes(), FORMATS[name]+"; charset=utf-8")
             return
@@ -80,7 +93,7 @@ class Dashboard(BaseHTTPRequestHandler):
             self.send_error(403)
             return
         robot, route = self.endpoint()
-        if route not in {"voice", "command", "mode", "manual"}:
+        if route not in {"voice", "command", "mode", "manual", "demo"}:
             self.send_error(404)
             return
         try:
@@ -130,8 +143,9 @@ class Dashboard(BaseHTTPRequestHandler):
 
 
 class DashboardServer(ThreadingHTTPServer):
-    def __init__(self, address, hosts):
+    def __init__(self, address, hosts, howl_file=DEFAULT_HOWL):
         self.hosts = hosts
+        self.howl_file = howl_file
         self.tunnels = {}
         self.retry_after = {}
         super().__init__(address, Dashboard)
@@ -169,8 +183,9 @@ def main():
     p.add_argument("--picar", default="qnxuser@192.168.2.35")
     p.add_argument("--pidog", default="qnxuser@192.168.2.40")
     p.add_argument("--port", type=int, default=8765)
+    p.add_argument("--howl-file", type=Path, default=DEFAULT_HOWL, help="original PiDog howl MP3 for laptop playback")
     args = p.parse_args()
-    with DashboardServer(("127.0.0.1", args.port), {"picar": args.picar, "pidog": args.pidog}) as server:
+    with DashboardServer(("127.0.0.1", args.port), {"picar": args.picar, "pidog": args.pidog}, args.howl_file) as server:
         server.service_actions()
         print(f"Orchard dashboard: http://127.0.0.1:{args.port}/", flush=True)
         server.serve_forever()

@@ -4,7 +4,9 @@ PiCar takes a spoken task and a camera image. Whisper transcribes the speech. Qw
 
 ### Start the automatic two-camera demo
 
-The laptop shows both live cameras, each robot’s observations, Qwen’s tool calls, and the result of each action. PiCar starts its patrol when it discovers PiDog’s inspection service. Opening or refreshing the dashboard only connects a viewer. The standing objectives live in the [agent system prompts](../lab/orchard_patrol.py).
+For the staged reindeer demo, use **Start full demo** in the dashboard. The same panel can replay individual stages and download the recording instructions. [Reindeer demo runbook](../lab/orchard_web/demo-runbook.md)
+
+The laptop shows both live cameras, each robot’s observations, Qwen’s tool calls, and the result of each action. The PiCar command below starts paused. Use **Resume** on its dashboard card to begin the patrol. The standing objectives live in the [agent system prompts](../lab/orchard_patrol.py).
 
 Start the local Qwen vision servers and Whisper as described below. Use the ROS settings under **Connect the station** on both boards. Run the following commands in the deployed PiCar demo package on the corresponding robot. Use one orchard agent per board so one process owns the camera and the motors.
 
@@ -15,16 +17,22 @@ python3 -u -m lab.orchard_node pidog --qwen-port 8087 \
   --pidog-root "$HOME/pidog-agent/pidog-qnx" --camera "$HOME/pidog-camera-check/picar-snapshot"
 ```
 
-For the PiDog-only take, place the wooden deer straight ahead on a clear, level floor within 150 cm of the standing sonar. Add `--inspect-once` to the PiDog command above. PiDog inspects once and pauses. With the station already running, use its dashboard card in **Agent** mode, resume if paused, and send **Inspect the wooden deer**. Both routes use the same camera, Qwen tool and walking routine.
+For the PiDog-only take, place the wooden deer broadside, straight ahead of the seated PiDog, with a clear, level lane and 10–300 cm between the sonar and the prop. Add `--inspect-once` to the PiDog command above. PiDog inspects once and pauses. With the station already running, use its dashboard card in **Agent** mode, resume if paused, and send **Inspect the wooden deer**. Both routes use the same camera, Qwen tool and walking routine.
 
 For a supervised one-shot take with IMU telemetry only, add `--inspect-once --log-tilt-only`. The station logs sampled pitch and roll, including excursions above the usual 25° stop limit, and continues the planned walk. **Pause** and the touch pads can still stop the walk. The setting expires when that startup inspection ends.
+
+For a take triggered by PiCar, start PiDog with `--inspect-on-handoff-once --log-tilt-only`. Start PiCar with `--start-paused --first-leg-seconds 1`. Once PiDog is on station, resume PiCar. When forward clearance permits, PiCar drives a one-second opening leg, then checks its camera for the prop. A confirmed sighting triggers a ROS call to PiDog. If the opening view is inconclusive, PiCar continues its usual sweep and patrol. PiDog approaches and howls on the first accepted handoff, then pauses.
+
+For a continuously varying route, use the PiCar command below on open, level floor. Resume PiCar in the dashboard. Its onboard Qwen chooses left, right, and straight headings while the native controller keeps both wheels driving forward. PiCar also looks for the deer and can send one confirmed sighting to PiDog. If restarting PiCar after PiDog already completed the same take, add `--continue-after-handoff`. Omit that flag for a fresh two-robot take.
+
+In this mode, a forward sonar reading of 20 cm or less or a missing echo parks the wheels. PiCar checks the sonar while stationary and resumes after consecutive valid readings of at least 25 cm. If any floor sensor reaches its calibrated cliff cutoff, PiCar immediately brakes and keeps sampling every 100 ms. Three consecutive clear readings let it resume. A low reading after a full second of braking ends the drive and reports all three floor readings and cutoffs. **Pause**, a control deadline, or a lost controller heartbeat also ends the drive. The separate `--circle-patrol` mode follows a fixed right-hand lap with a 35 cm obstacle stop and a 50 cm restart threshold.
 
 **PiCar** [Board runtime](../lab/orchard_node.py) · [Patrol loop](../lab/orchard_patrol.py)
 
 ```sh
 python3 -u -m lab.orchard_node picar --qwen-port 8088 --hat v4 \
   --config "$HOME/orchard-stage/vision-floor.conf" --controller "$HOME/picar-qnx/picar-native" \
-  --camera "$HOME/picar-qnx/picar-snapshot" --max-segments 8 --budget 600
+  --camera "$HOME/picar-qnx/picar-snapshot" --start-paused --trajectory-patrol
 ```
 
 **Laptop** From the repository root, start the dashboard and open the printed loopback address. It uses the workstation’s SSH login for each board. Both camera streams and command channels use these connections. [Dashboard server](../lab/orchard_dashboard.py)
@@ -43,7 +51,7 @@ One donut runs for up to **8 seconds**, based on a two-second quarter turn at th
 
 **Pause** interrupts the selected robot. In Manual mode, **Resume** enables the buttons again. Switching modes preserves a pause. Returning an unpaused PiCar to **Agent** enables its automatic patrol. To restart a board console in a parked state, add `--start-paused` to its launch command. Deploy the updated orchard runtime on both boards and select the matching rebuilt `picar-native` with PiCar’s `--controller` option.
 
-PiCar drives for up to four seconds per leg. On open floor a left or right command steers through a moving arc, then straightens the wheels. With 35–45 cm ahead, the car can pivot toward the chosen side for up to two seconds. Once two consecutive sonar readings reach 50 cm, it rolls straight into the opening for the rest of the leg. If the pivot finds no opening, it parks. The controller samples sonar and the floor sensors every 100 ms and stops at 35 cm, a missing echo, or a cliff. **Pause** also interrupts an active leg. [Exploration controller](../native/control.cpp) · [QNX motor loop](../native/lab.cpp)
+The checkpoint patrol, selected by omitting the continuous patrol flags, drives for up to four seconds per leg. On open floor a left or right command steers through a moving arc, then straightens the wheels. With 35–45 cm ahead, the car can pivot toward the chosen side for up to two seconds. Once two consecutive sonar readings reach 50 cm, it rolls straight into the opening for the rest of the leg. If the pivot finds no opening, it parks. The controller samples sonar and the floor sensors every 100 ms and stops at 35 cm, a missing echo, or a cliff. **Pause** also interrupts an active leg. [Exploration controller](../native/control.cpp) · [QNX motor loop](../native/lab.cpp)
 
 Between legs, PiCar photographs the floor to its left, ahead and right. Qwen can choose a passage, stay parked, or request a closer look at a possible wooden deer. PiCar must confirm the sighting before calling the station. PiDog's feed shows its own camera detection, starting sonar range, requested travel and walking result. The PiCar feed reports forward motor time and the sonar reading at each end of the leg.
 
@@ -117,10 +125,10 @@ python3 -u -m lab.vision_agent --hardware --roam --pidog --hat v4 --qwen-port 80
 
 Open the microphone from a second PiCar terminal with `touch ~/orchard-stage/camera-patrol-r1/patrol.listen`. At **Speak now**, say **“Patrol the orchard. If you see a deer, call PiDog.”** PiCar drives one guarded segment, parks for a camera sweep, then asks Qwen to choose its next direction. A confirmed sighting enables `call_pidog()`. Read the station’s reply for the outcome.
 
-PiDog uses a brighter crop from the center of its camera to distinguish the wooden deer from the trees. When it sees the deer ahead, PiDog levels its head and takes one range measurement using three settled ultrasonic samples. Face the broad side of the prop squarely toward PiDog. A flat backing directly behind the deer can help the first echo come from the exhibit.
+PiDog sits facing the deer, centers its head, and captures a fresh image and one ultrasonic reading. Qwen identifies the ornament in the center of that image. If it identifies the reindeer and the seated range is 10–300 cm, it can call the travel tool. A flat backing directly behind the deer can help the prop return an echo.
 
-With a standing echo of 135 cm, Qwen calls `travel_forward(distance_cm=125)`. PiDog runs one continuous forward gait at speed 97 with an 8 mm foot lift. The demo estimates 10 cm per full gait cycle from rehearsal on this floor, so foot slip and heading drift affect the finish. The travel budget stays fixed throughout the walk. Touch, tilt and **Pause** interrupt the gait.
+With a seated echo of 135 cm, Qwen calls `travel_forward(distance_cm=125)` once. The tool stands PiDog up, runs the planned forward gait, seats PiDog, and performs the howl gesture once. The gait uses speed 97 and the PiDog library's 20 mm foot lift. Rehearsal on this floor gave an estimated 10 cm per full gait cycle. Foot slip and heading drift affect the actual distance. The dashboard reports the requested travel and completion of the gait plan. [Travel tool](../lab/finish_test.py) · [Station process](../lab/orchard_node.py)
 
-After completing the gait, PiDog reports a resting sonar reading, sits and performs SunFounder’s howl gesture once through the QNX port. The reading is the distance to the first reflecting surface. It can include scenery behind the deer if PiDog walks off-axis. An audible howl needs a configured QNX playback device and a playable sound file. [Travel tool](../lab/finish_test.py) · [Station process](../lab/orchard_node.py)
+Touch and **Pause** interrupt the walk. The standard tilt limit also interrupts it unless the operator has enabled the one-shot IMU telemetry mode described above. For sound from PiDog itself, configure a QNX playback device and install a playable howl file.
 
 To use the original sound on a board without an MP3 decoder, convert the upstream `sounds/howling.mp3` on the laptop and place the result at `sounds/howling.wav` in the installed PiDog package. The port looks for WAV first. Check playback on the board with `mmrplay sounds/howling.wav` before filming. [SunFounder’s original sound](https://github.com/sunfounder/pidog/blob/cee4bff0874641143c1dad101a40ba88897a4c20/sounds/howling.mp3) · [SunFounder’s posture sequence](https://github.com/sunfounder/pidog/blob/cee4bff0874641143c1dad101a40ba88897a4c20/pidog/preset_actions.py)

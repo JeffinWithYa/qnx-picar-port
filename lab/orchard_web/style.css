@@ -17,4 +17,7 @@ button:enabled:hover{background:#35483d}button:focus-visible,input:focus-visible
 @media(max-width:760px){#robots{grid-template-columns:1fr}.top{align-items:flex-start}.top button{font-size:13px;padding:8px}main{padding-top:18px}.activity{height:140px}}
 @media(max-width:390px){.activity li{grid-template-columns:49px 62px minmax(0,1fr);gap:3px}.body,.robot-head{padding-left:12px;padding-right:12px}}
 .header-actions{display:flex;align-items:center;gap:18px}.header-actions label{font-size:13px;color:var(--muted);white-space:nowrap}.header-actions input{accent-color:var(--lime)}
+.demo{margin-bottom:20px;border:1px solid var(--line);border-radius:10px;padding:15px 18px}
+.demo-head,.demo-actions{display:flex;align-items:center;gap:8px;flex-wrap:wrap}.demo-head{justify-content:space-between;margin-bottom:12px}
+.demo-head h2{font-size:20px;margin:0}.demo-head a{font-size:13px;color:var(--lime)}#demo-status{font-size:13px;color:var(--muted);margin:10px 0 0}
 @media(max-width:760px){.header-actions{flex-direction:column-reverse;align-items:flex-end;gap:5px}.header-actions label{font-size:11px}}

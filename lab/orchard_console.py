@@ -99,6 +99,11 @@ class Board:
         self.mode = self.requested_mode = "agent"
         self.manual_active = False
         self.status = "Starting"
+        self.demo_stages = ()
+        self.demo_busy = False
+        self.handoff_pending = False
+        self.supports_demo_arm = False
+        self.awaiting_demo_handoff = False
 
     def record(self, kind, words):
         with self.lock:
@@ -113,6 +118,7 @@ class Board:
             if pause:
                 self.cancel.set()
                 self.paused = True
+                self.awaiting_demo_handoff = False
                 self.pending.clear()
                 kind = "pause"
             elif self.mode != self.requested_mode:
@@ -139,6 +145,7 @@ class Board:
             if self.mode != self.requested_mode:
                 raise ControlConflict("Control mode is changing")
             self.requested_mode = mode
+            self.awaiting_demo_handoff = False
             self.cancel.set()
             self.pending.clear()
             self.record("state", f"Switching to {mode} controls")
@@ -173,6 +180,31 @@ class Board:
             self.check_running()
             self.paused = False
 
+    def demo_ready(self, *, arm=False):
+        with self.lock:
+            return (self.mode == self.requested_mode == "agent" and not self.cancel.is_set()
+                    and not self.pending and not self.demo_busy and (arm or not self.awaiting_demo_handoff) and self.status in
+                    {"Paused", "Standby", "On station", "Waiting for PiDog"})
+
+    def submit_demo(self, stage):
+        with self.lock:
+            if stage not in self.demo_stages:
+                raise ValueError("This stage is unavailable on this robot")
+            if not self.demo_ready():
+                raise ControlConflict("Pause the current activity and wait for the robot to park in Agent mode")
+            self.pending.append(("demo", stage))
+            self.record("operator", "Demo stage requested: " + stage)
+
+    def arm_handoff(self):
+        with self.lock:
+            if not self.demo_ready(arm=True):
+                raise ControlConflict("PiDog is busy. Park PiDog in Agent mode before starting a take.")
+            self.handoff_pending = True
+            self.awaiting_demo_handoff = True
+            self.paused = False
+            self.record("state", "On station")
+            self.record("action", "PiDog armed for one ROS inspection.")
+
     def submit_manual(self, action):
         if not isinstance(action, str) or action not in MANUAL_ACTIONS[self.role]:
             raise ValueError(f"Unknown manual action for {self.role}")
@@ -197,6 +229,8 @@ class Board:
                 self.cancel.clear()
             if entry and entry[0] == "manual":
                 self.manual_active = True
+            if entry and entry[0] == "demo":
+                self.demo_busy = True
             return entry
 
     def finish_manual(self):
@@ -213,6 +247,8 @@ class Board:
         with self.lock:
             return {"role": self.role, "objective": OBJECTIVES[self.role], "status": self.status,
                     "mode": self.mode, "requested_mode": self.requested_mode, "paused": self.paused,
+                    "demo_stages": self.demo_stages, "demo_ready": self.demo_ready(),
+                    "demo_arm_ready": self.supports_demo_arm and self.demo_ready(arm=True),
                     "manual_busy": self.manual_active or any(kind == "manual" for kind, _ in self.pending),
                     "frames": self.camera.sequence, "camera_ok": self.camera.sequence > 0 and
                     not self.camera.error and time.monotonic()-self.camera.stamp < 2, "events": list(self.events)}
@@ -232,7 +268,7 @@ class BoardHandler(CameraRequest):
         if self.headers.get("X-Orchard-Command") != "1" or self.headers.get("Origin"):
             self.send_error(403)
             return
-        if self.path not in {"/mode", "/manual", "/command"}:
+        if self.path not in {"/mode", "/manual", "/command", "/demo"}:
             self.send_error(404)
             return
         board = self.server.board
@@ -241,7 +277,9 @@ class BoardHandler(CameraRequest):
             if not 1 <= size <= 2048:
                 raise ValueError("invalid size")
             data = json.loads(self.rfile.read(size))
-            if self.path == "/mode":
+            if self.path == "/demo":
+                board.submit_demo(data["stage"])
+            elif self.path == "/mode":
                 board.request_mode(data["mode"])
             elif self.path == "/manual":
                 board.submit_manual(data["action"])

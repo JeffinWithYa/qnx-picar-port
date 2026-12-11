@@ -2,9 +2,10 @@ import sys
 import time
 import unittest
 from types import SimpleNamespace
-from unittest.mock import Mock, patch
+from unittest.mock import Mock, call, patch
 
 from lab.finish_test import travel_forward
+from lab.orchard_station import visit
 
 
 class SimulatedWalk:
@@ -32,7 +33,7 @@ class TestDistancePlan(unittest.TestCase):
         self.dog.legs_move.side_effect = lambda frames, **_: self.pending_frames.extend(frames)
         self.dog.legs_stop.side_effect = self.pending_frames.clear
         self.dog.is_legs_done.side_effect = self.advance_driver
-        self.body._distance.side_effect = self.read_final
+        self.body._distance.side_effect = AssertionError("Unexpected cached or terminal sonar read")
         self.enterContext(patch("lab.finish_test.time.sleep"))
         self.enterContext(patch.dict(sys.modules, {"pidog.walk": SimpleNamespace(Walk=SimulatedWalk)}))
 
@@ -41,10 +42,6 @@ class TestDistancePlan(unittest.TestCase):
         del self.pending_frames[:5]
         return not self.pending_frames
 
-    def read_final(self):
-        self.assertFalse(self.pending_frames)
-        return 16.4
-
     def travel(self, distance=125, start=135, **options):
         return travel_forward(self.body, distance, start, time.monotonic() + 30, **options)
 
@@ -52,17 +49,18 @@ class TestDistancePlan(unittest.TestCase):
         result = self.travel()
         self.assertTrue(result.arrived, result.message)
         self.assertIn("estimated travel", result.message)
-        self.assertIn("Final standing sonar 16.4 cm", result.message)
-        expected = [(80, 8)] * (12 * 49) + [(40, 8)] * 49
+        expected = [(80, 20)] * (12 * 49) + [(40, 20)] * 49
         self.dog.legs_move.assert_called_once_with(expected, immediately=False, speed=97)
         self.assertEqual(self.finished_frames, expected)
-        self.body._distance.assert_called_once_with()
+        self.body._distance.assert_not_called()
         self.dog.read_distance.assert_not_called()
-        self.body.set_posture.assert_called_once_with("sit")
+        self.dog.read_distance_fresh.assert_not_called()
+        self.assertEqual(self.body.set_posture.call_args_list, [call("stand"), call("sit")])
         self.body.trick.assert_called_once_with("howl")
 
     def test_exact_cycles_and_partial_only_requests(self):
-        for distance, expected in [(140, [(80, 8)] * (14 * 49)), (2.5, [(20, 8)] * 49)]:
+        for distance, expected in [(140, [(80, 20)] * (14 * 49)), (290, [(80, 20)] * (29 * 49)),
+                                   (2.5, [(20, 20)] * 49)]:
             with self.subTest(distance=distance):
                 self.finished_frames.clear()
                 self.dog.legs_move.reset_mock()
@@ -78,21 +76,61 @@ class TestDistancePlan(unittest.TestCase):
                 self.assertIn("No walking gait issued", result.message)
                 self.dog.legs_move.assert_not_called()
 
-    def test_missing_and_unexpected_final_echoes_do_not_request_more_motion(self):
-        for echo in (None, float("nan"), OSError("no echo"), 7.5, 110):
-            with self.subTest(echo=echo):
-                self.body._distance.side_effect = [echo]
-                self.body._distance.reset_mock()
-                self.dog.legs_move.reset_mock()
-                result = self.travel(10, 20)
-                self.assertTrue(result.arrived)
-                self.body._distance.assert_called_once()
-                self.dog.legs_move.assert_called_once()
-                if echo is None or isinstance(echo, OSError) or echo != echo:
-                    self.assertIn("sonar unavailable", result.message)
+    def test_one_seated_capture_and_one_tool_drive_the_entire_sequence(self):
+        events = []
+        self.body.HEAD = {"ahead": [0, 0, 0]}
+        self.body.settle = 0
+        self.body.set_posture.side_effect = lambda pose: events.append(pose)
+        self.body._head.side_effect = lambda *_: events.append("center")
+
+        def capture(name, value):
+            self.assertIn("sit", events)
+            self.assertNotIn("stand", events)
+            events.append(name)
+            return value
+
+        self.dog.read_distance_fresh.side_effect = lambda: capture("echo", 135)
+        photo = Mock(side_effect=lambda: capture("photo", b"deer"))
+
+        def recognize(port, frame, *args):
+            self.assertEqual(frame, b"deer")
+            return capture("vision", "REINDEER")
+
+        def choose_tool(*args, **kwargs):
+            self.assertIn("echo", events)
+            self.assertIn("vision", events)
+            events.append("tool")
+            return {"tool_calls": [{"type": "function", "function": {
+                "name": "travel_forward", "arguments": '{"distance_cm":125}'}}]}
+
+        def queue(frames, **kwargs):
+            events.append("walk")
+            self.pending_frames.extend(frames)
+
+        def howl(name):
+            self.assertEqual(name, "howl")
+            self.assertFalse(self.pending_frames)
+            events.append(name)
+            return "Howled once."
+
+        self.dog.legs_move.side_effect = queue
+        self.body.trick.side_effect = howl
+        with (patch("lab.orchard_station.picture_answer", side_effect=recognize),
+              patch("lab.orchard_station.chat", side_effect=choose_tool) as model):
+            result = visit(self.body, photo, 8087, time.monotonic() + 30)
+        self.assertTrue(result.arrived, result.message)
+        self.assertEqual(events[:2], ["sit", "center"])
+        self.assertEqual(events[events.index("tool"):], ["tool", "stand", "walk", "sit", "howl"])
+        photo.assert_called_once_with()
+        model.assert_called_once()
+        self.dog.read_distance_fresh.assert_called_once_with()
+        self.dog.read_distance.assert_not_called()
+        self.body._distance.assert_not_called()
+        self.dog.legs_move.assert_called_once()
+        self.assertEqual(len(self.finished_frames), 13 * 49)
 
     def test_invalid_requests_do_not_issue_any_motion(self):
-        for start, distance in [(151, 141), (135, 126), (12, -1), (9, 0),
+        for start, distance in [(300.01, 290.01), (135, 126), (12, -1), (9, 0),
                                 (None, 0), (float("nan"), 0), (50, float("inf"))]:
             with self.subTest(start=start, distance=distance):
                 self.assertFalse(self.travel(distance, start).arrived)

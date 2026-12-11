@@ -7,12 +7,15 @@
 #include <cmath>
 #include <csignal>
 #include <cstdlib>
+#include <ctime>
 #include <iomanip>
 #include <iostream>
+#include <poll.h>
 #include <stdexcept>
 #include <string_view>
 #include <system_error>
 #include <thread>
+#include <unistd.h>
 #include <vector>
 
 #ifdef __QNXNTO__
@@ -151,12 +154,15 @@ Options parse(int argc, char** argv)
 void usage()
 {
     std::cout << "picar-native [--hardware] [--hat v4|v5] [--arm] [--config PATH]\n"
-              << "             [--scenario clear|obstacle|cliff|no-echo|tape-gap|bare-floor] COMMAND\n"
+              << "             [--scenario clear|obstacle|approaching|demo-obstacle|cliff|floor-dip|floor-drop|no-echo|tape-gap|bare-floor] COMMAND\n"
               << "  hello | doctor | grayscale | sonar | battery\n"
               << "  servo pan|tilt|steering DEGREES | stop | look\n"
               << "  drive DUTY SECONDS | follow SECONDS [DUTY] | track SECONDS DUTY SIDE | approach SECONDS [STEERING [DUTY]]\n"
               << "  survey-turn left|right SECONDS DUTY | jog left|right|forward | donut DUTY [SECONDS]\n"
+              << "  circle DUTY [SECONDS]  (1-900 s, or send beat\\n on stdin at least once every 3 s)\n"
+              << "  trajectory DUTY  (send left, straight, or right on stdin, one line at least every 3 s)\n"
               << "  explore left|ahead|right SECONDS DUTY\n"
+              << "  guarded-forward  (30-second maximum, ultrasonic and cliff stops)\n"
               << "  vision CAMERA.ppm\n";
 }
 
@@ -185,40 +191,128 @@ Servo axis_for(const std::string& axis)
     throw std::invalid_argument("axis must be pan, tilt, or steering");
 }
 
-void print_counts(const Counts& counts)
+void print_counts(const Counts& counts, std::ostream& out = std::cout)
 {
-    std::cout << "[" << counts[0] << ", " << counts[1] << ", " << counts[2] << "]";
+    out << "[" << counts[0] << ", " << counts[1] << ", " << counts[2] << "]";
 }
 
-void print_range(std::optional<double> range)
+void print_range(std::string_view field, std::optional<double> range)
 {
-    std::cout << "range_cm=";
+    std::cout << field << '=';
     if (range) {
         std::cout << *range;
     } else {
         std::cout << "unavailable";
     }
-    std::cout << "\n";
 }
 
-enum class Maneuver { drive, survey_turn, manual_drive };
+enum class Maneuver { drive, survey_turn, manual_drive, circle, trajectory, guarded_forward };
 
-void feedback(Car& car, const Settings& settings, double seconds, bool follow, double heading,
+// Use the same clock as the supervisor's time.monotonic_ns() for fault ordering.
+std::int64_t monotonic_ns()
+{
+#ifdef CLOCK_MONOTONIC
+    timespec ts{};
+    if (clock_gettime(CLOCK_MONOTONIC, &ts) == -1) {
+        throw std::system_error(errno, std::generic_category(), "clock_gettime");
+    }
+    return ts.tv_sec * 1'000'000'000LL + ts.tv_nsec;
+#else
+    return std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now().time_since_epoch()).count();
+#endif
+}
+
+const char* guard_result(Stop reason)
+{
+    switch (reason) {
+    case Stop::none: return "deadline"; // The 30-second movement budget expired.
+    case Stop::obstacle: return "obstacle";
+    case Stop::no_echo: return "no_echo";
+    case Stop::cliff: return "cliff";
+    case Stop::stale: return "stale";
+    case Stop::deadline: return "control_deadline";
+    default: return "control_error";
+    }
+}
+
+// The supervisor owns the write end of a pipe for the entire continuous drive.
+class SupervisorLease {
+public:
+    explicit SupervisorLease(bool steered) : steered_(steered) {}
+
+    const char* update(Clock::time_point now, double& heading)
+    {
+        if (now >= expires_) return "supervisor timeout";
+        pollfd fd{STDIN_FILENO, POLLIN, 0};
+        const int ready = poll(&fd, 1, 0);
+        if (ready < 0) return errno == EINTR ? nullptr : "supervisor pipe error";
+        if (ready == 0) return nullptr;
+        if (fd.revents & (POLLHUP | POLLERR | POLLNVAL)) return "supervisor closed";
+        char bytes[128];
+        const auto count = read(STDIN_FILENO, bytes, sizeof(bytes));
+        if (count == 0) return "supervisor closed";
+        if (count < 0) return errno == EINTR ? nullptr : "supervisor pipe error";
+        // A stalled or flooding writer must not bank a backlog of future renewals.
+        if (static_cast<size_t>(count) == sizeof(bytes)) return "supervisor protocol error";
+        for (ssize_t i = 0; i < count; ++i) {
+            if (steered_ && position_ == 0) {
+                switch (bytes[i]) {
+                case 'l': message_ = "left\n"; break;
+                case 'r': message_ = "right\n"; break;
+                case 's': message_ = "straight\n"; break;
+                default: return "supervisor protocol error";
+                }
+            }
+            if (bytes[i] != message_[position_]) return "supervisor protocol error";
+            if (++position_ == message_.size()) {
+                position_ = 0;
+                if (steered_) heading = message_.front() == 'l' ? -30 : message_.front() == 'r' ? 30 : 0;
+                active_ = true;
+                expires_ = now + 3s;
+            }
+        }
+        return nullptr;
+    }
+
+    bool active() const { return active_; }
+
+private:
+    Clock::time_point expires_ = Clock::now() + 3s;
+    bool steered_;
+    std::string_view message_ = "beat\n";
+    size_t position_ = 0;
+    bool active_ = false;
+};
+
+void feedback(Car& car, const Settings& settings, std::optional<double> seconds, bool follow, double heading,
               double duty, TapeTracker* tracker = nullptr, Maneuver maneuver = Maneuver::drive,
               ExploreLeg* explore = nullptr)
 {
     Tick tick;
-    const auto limit = Clock::now() + std::chrono::duration<double>(seconds);
-    const auto recovery_limit = limit + (TapeTracker::max_ticks + 2) * period;
+    const auto limit = seconds ? Clock::now() + std::chrono::duration_cast<Clock::duration>(
+                                     std::chrono::duration<double>(*seconds)) : Clock::time_point::max();
+    const auto recovery_limit = tracker ? limit + (TapeTracker::max_ticks + 2) * period : limit;
     const auto active_limit = [&] { return tracker && tracker->searching() ? recovery_limit : limit; };
     Stop reason = Stop::none;
+    const bool trajectory = maneuver == Maneuver::trajectory;
+    const bool patrol = trajectory || maneuver == Maneuver::circle;
+    SupervisorLease lease(trajectory);
+    const char* supervisor_stop = nullptr;
     auto worst_wakeup = Clock::duration::zero();
     auto worst_work = Clock::duration::zero();
     unsigned updates = 0;
+    unsigned clear_floor_ticks_needed = 0;
+    unsigned floor_hold_ticks = 0;
+    const bool guarded = maneuver == Maneuver::guarded_forward;
+    const double stop_cm = trajectory ? 20.0 : (maneuver == Maneuver::drive || guarded ? 25.0 : 35.0);
+    std::optional<std::int64_t> sample_ns;
+    bool speed_disabled = false;
     std::array<double, 2> applied{};
     unsigned left_turns = 0, right_turns = 0;
+    std::optional<double> applied_heading;
     std::optional<Sample> last_sample;
     std::optional<double> first_range;
+    std::optional<double> end_cm, min_cm;
     std::optional<Clock::time_point> pivot_start, forward_start;
     struct TrackTick { Counts sensors; Decision decision; };
     const bool trace = tracker && std::string_view(environment("PICAR_TRACK_TRACE", "")) == "1";
@@ -238,17 +332,58 @@ void feedback(Car& car, const Settings& settings, double seconds, bool follow, d
             reason = Stop::deadline;
             break;
         }
+        if (!seconds) {
+            supervisor_stop = lease.update(start, heading);
+            if (supervisor_stop) break;
+            if (!lease.active()) continue;
+        }
+        if (guarded) sample_ns = monotonic_ns();
         const Sample sample{car.range_cm(), car.grayscale(), start};
         if (!last_sample) first_range = sample.range_cm;
         last_sample = sample;
+        if (patrol) {
+            end_cm = sample.range_cm;
+            if (end_cm && std::isfinite(*end_cm) && *end_cm > 0) {
+                if (!min_cm || *end_cm < *min_cm) min_cm = end_cm;
+            } else {
+                end_cm.reset();
+            }
+        }
         const auto decision = explore ? explore->update(sample, settings, Clock::now())
                               : tracker ? tracker->update(sample, settings, Clock::now())
-                                      : decide(sample, settings, follow, maneuver == Maneuver::drive ? 25.0 : 35.0,
-                                               Clock::now());
+                                      : decide(sample, settings, follow, stop_cm, Clock::now());
         if (trace) history.push_back({sample.grayscale, decision});
         reason = decision.stop;
+        if (trajectory && reason == Stop::cliff && floor_hold_ticks < 10) {
+            // The chassis can coast across a second sensor sample after braking.
+            if (floor_hold_ticks == 0) {
+                car.stop();
+                applied = {};
+                applied_heading.reset();
+                std::clog << "event=floor_hold grayscale=";
+                print_counts(sample.grayscale, std::clog);
+                std::clog << " cliff_reference=";
+                print_counts(settings.cliff, std::clog);
+                std::clog << std::endl;
+            }
+            clear_floor_ticks_needed = 3;
+            reason = Stop::none;
+        } else if (reason == Stop::none && clear_floor_ticks_needed > 0) {
+            if (--clear_floor_ticks_needed == 0) {
+                std::clog << "event=floor_clear held_ticks=" << floor_hold_ticks << std::endl;
+                floor_hold_ticks = 0;
+            }
+        }
         if (reason != Stop::none || interrupted || Clock::now() >= active_limit()) {
             break;
+        }
+        if (clear_floor_ticks_needed > 0) {
+            ++floor_hold_ticks;
+            if (Clock::now() - scheduled >= period) {
+                reason = Stop::deadline;
+                break;
+            }
+            continue;
         }
         const auto steering = (follow || explore) ? decision.steering : heading;
         car.servo(Servo::steering, steering);
@@ -263,6 +398,20 @@ void feedback(Car& car, const Settings& settings, double seconds, bool follow, d
             car.stop();
         } else {
             applied = car.drive(duty, steering);
+            if (trajectory && steering != applied_heading && (applied[0] || applied[1])) {
+                applied_heading = steering;
+                std::clog << "event=trajectory_applied heading=" << (steering < 0 ? "left" : steering > 0 ? "right" : "straight")
+                          << " updates=" << updates + 1 << " left_pct=" << std::abs(applied[0])
+                          << " right_pct=" << std::abs(applied[1]) << std::endl;
+            }
+            if (guarded && updates == 0) {
+                if (applied[0] == 0 && applied[1] == 0) {
+                    speed_disabled = true;
+                    break;
+                }
+                std::cout << "event=moving sample_ns=" << *sample_ns
+                          << " range_cm=" << *sample.range_cm << std::endl;
+            }
             if (explore && !forward_start && (applied[0] || applied[1])) forward_start = Clock::now();
         }
         left_turns += steering < 0;
@@ -277,6 +426,13 @@ void feedback(Car& car, const Settings& settings, double seconds, bool follow, d
     }
     const auto motion_end = Clock::now();
     car.stop();
+    if (guarded) {
+        std::cout << "event=stopped reason=" << (interrupted ? "interrupted" : speed_disabled ? "speed_disabled" : guard_result(reason));
+        if (sample_ns) std::cout << " sample_ns=" << *sample_ns;
+        if (last_sample && last_sample->range_cm) std::cout << " range_cm=" << *last_sample->range_cm;
+        std::cout << " updates=" << updates << std::endl;
+        return;
+    }
     for (const auto& tick : history) {
         const auto& d = tick.decision;
         std::cerr << "adc " << tick.sensors[0] << ' ' << tick.sensors[1] << ' ' << tick.sensors[2]
@@ -286,14 +442,25 @@ void feedback(Car& car, const Settings& settings, double seconds, bool follow, d
     if (reason == Stop::none && tracker && tracker->searching()) reason = Stop::search_exhausted;
     const auto wakeup_us = std::chrono::duration_cast<std::chrono::microseconds>(worst_wakeup).count();
     const auto work_us = std::chrono::duration_cast<std::chrono::microseconds>(worst_work).count();
-    std::cout << "stop=" << (interrupted ? "interrupted" : reason == Stop::none ? "time budget"
+    std::cout << "stop=" << (interrupted ? "interrupted" : supervisor_stop ? supervisor_stop : reason == Stop::none ? "time budget"
                                                                                  : describe(reason))
               << " updates=" << updates
               << " worst_wakeup_us=" << wakeup_us
               << " worst_sample_to_motor_us=" << work_us;
-    if (follow) std::cout << " left_ticks=" << left_turns << " right_ticks=" << right_turns;
-    if (maneuver == Maneuver::manual_drive) {
+    if (follow || trajectory) std::cout << " left_ticks=" << left_turns << " right_ticks=" << right_turns;
+    if (trajectory) std::cout << " straight_ticks=" << updates - left_turns - right_turns;
+    if (maneuver == Maneuver::manual_drive || patrol) {
         std::cout << " left_pct=" << std::abs(applied[0]) << " right_pct=" << std::abs(applied[1]);
+    }
+    if (patrol) {
+        if (reason == Stop::cliff && last_sample) {
+            std::cout << " grayscale=";
+            print_counts(last_sample->grayscale);
+            std::cout << " cliff_reference=";
+            print_counts(settings.cliff);
+        }
+        print_range(" end_cm", end_cm);
+        print_range(" min_cm", min_cm);
     }
     if (explore) {
         const auto ms = [](Clock::duration d) { return std::chrono::duration_cast<std::chrono::milliseconds>(d).count(); };
@@ -363,7 +530,8 @@ int run(const Options& options)
         return 0;
     }
     const bool motor = command == "drive" || command == "follow" || command == "track" || command == "approach" || command == "survey-turn"
-                       || command == "explore" || command == "jog" || command == "donut" || command == "stop";
+                       || command == "explore" || command == "jog" || command == "donut" || command == "circle" || command == "stop"
+                       || command == "guarded-forward" || command == "trajectory";
     const bool motion = motor && command != "stop";
     if (options.hardware && (motion || command == "servo" || command == "look") && !options.armed) {
         throw std::invalid_argument("hardware motion requires local --arm");
@@ -410,7 +578,8 @@ int run(const Options& options)
             std::cout << "\n";
         }
         if (command == "doctor" || command == "sonar") {
-            print_range(car.range_cm());
+            print_range("range_cm", car.range_cm());
+            std::cout << '\n';
         }
     } else if (command == "servo") {
         require_args(options, 3);
@@ -439,6 +608,13 @@ int run(const Options& options)
         car.stop();
         std::cout << "requested=" << duty << "% left=" << applied[0] << "% right="
                   << applied[1] << "%; drive pulse complete, zero duty requested\n";
+    } else if (command == "guarded-forward") {
+        require_args(options, 1);
+#ifdef SIGPIPE
+        std::signal(SIGPIPE, SIG_IGN); // A disconnected event reader must not kill the motor owner.
+#endif
+        car.drive(0, 0); // Establish zero duty even when the first sample blocks motion.
+        feedback(car, settings, 30, false, 0, 30, nullptr, Maneuver::guarded_forward);
     } else if (command == "stop") {
         require_args(options, 1);
         car.drive(0, 0);
@@ -460,15 +636,24 @@ int run(const Options& options)
         }
         const double heading = direction == "left" ? -20 : direction == "right" ? 20 : 0;
         feedback(car, settings, 1.4, false, heading, 85, nullptr, Maneuver::manual_drive);
-    } else if (command == "donut") {
-        double seconds = 2.0;
+    } else if (command == "trajectory") {
+        require_args(options, 2);
+        const double duty = number(options.arguments[1], 1, 100);
+        car.drive(0, 0);
+        feedback(car, settings, std::nullopt, false, 0, duty, nullptr, Maneuver::trajectory);
+    } else if (command == "donut" || command == "circle") {
+        std::optional<double> seconds;
         if (options.arguments.size() == 3) {
-            seconds = number(options.arguments[2], 1, 12);
+            seconds = number(options.arguments[2], 1, command == "circle" ? 900 : 12);
         } else {
             require_args(options, 2);
+            if (command == "donut") seconds = 2.0;
         }
+        const double duty = number(options.arguments[1], 1, 100);
+        if (command == "circle") car.drive(0, 0); // Start parked before the first heartbeat and sensor tick.
         // At full right lock drive() powers both wheels forward, with less duty on the inside wheel.
-        feedback(car, settings, seconds, false, 30, number(options.arguments[1], 1, 100), nullptr, Maneuver::manual_drive);
+        feedback(car, settings, seconds, false, 30, duty, nullptr,
+                 command == "circle" ? Maneuver::circle : Maneuver::manual_drive);
     } else if (command == "survey-turn") {
         require_args(options, 4);
         const auto& side = options.arguments[1];
