@@ -32,7 +32,7 @@ def bundle(output, native=None, camera=None, archive=None, usb_mic=None, control
         for script in ("agent_mission.py", "voice_mission.py", "mission_vision.py", "pidog_survey.py",
                        "stage_demo.py", "stage_peer.py", "stage_voice.py", "stage_vision.py", "vision_agent.py",
                        "orchard_patrol.py", "orchard_circle.py", "orchard_station.py", "orchard_console.py", "orchard_node.py",
-                       "orchard_dashboard.py", "orchard_picar.py", "orchard_camera.py", "finish_test.py",
+                       "orchard_dashboard.py", "orchard_connect.py", "orchard_picar.py", "orchard_camera.py", "finish_test.py",
                        "fault_demo.py"):
             copy2(ROOT / "lab" / script, lab)
         copytree(ROOT / "ros2", staged / "ros2")

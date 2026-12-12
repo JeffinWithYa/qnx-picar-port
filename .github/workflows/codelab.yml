@@ -31,6 +31,8 @@ jobs:
           python -m pip install playwright==1.65.2
           python -m playwright install --with-deps chromium
           python codelab/check_browser.py
+      - name: Check the dashboard connection controls
+        run: python tests/check_dashboard_browser.py
       - uses: actions/upload-pages-artifact@7b1f4a764d45c48632c6b24a0339c27f5614fb0b # v4
         with:
           path: build/codelab

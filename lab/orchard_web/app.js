@@ -94,6 +94,26 @@ async function send(robot, route, body, type) {
   return data;
 }
 
+async function connectRobot(robot) {
+  const card = cards.get(robot);
+  const button = card.querySelector(".connect");
+  if (button.disabled) return;
+  button.disabled = true;
+  button.setAttribute("aria-busy", "true");
+  const status = card.querySelector(".connection-status");
+  status.textContent = "Starting services on " + names[robot] + "…";
+  try {
+    const result = await send(robot, "connect", JSON.stringify({}), "application/json");
+    status.textContent = result.message || ("Startup requested for " + names[robot] + ".");
+    await refresh(robot);
+  } catch (error) {
+    status.textContent = "Could not connect to " + names[robot] + ". " + error.message;
+  } finally {
+    button.removeAttribute("aria-busy");
+    button.disabled = false;
+  }
+}
+
 function wav(chunks, rate) {
   const n = chunks.reduce((sum,c) => sum+c.length, 0);
   const raw = new Float32Array(n);
@@ -288,6 +308,9 @@ for(const robot of robots) {
   const heading = card.querySelector("h2");
   heading.textContent = names[robot]; heading.id = robot + "-name";
   card.setAttribute("aria-labelledby", heading.id);
+  const connect = card.querySelector(".connect");
+  connect.textContent = "Connect to " + names[robot];
+  connect.onclick = () => connectRobot(robot);
   img.alt=names[robot]+" camera";
   img.onerror=()=>{if(img.hasAttribute("src")) img.removeAttribute("src");};
   input.id="command-"+robot; card.querySelector("label").htmlFor=input.id;

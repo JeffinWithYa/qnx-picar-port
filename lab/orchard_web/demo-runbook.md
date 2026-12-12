@@ -32,16 +32,33 @@ Each stage runs once per click. Use the robot cards for progress and the reason 
 
 ## Start the services after a shutdown
 
-For the staged hackathon boards, start the local Qwen vision servers on PiCar port 8088 and PiDog port 8087. With the models running, use a separate SSH terminal for each board and run the following command **only if its orchard agent is stopped**. Both launchers start parked and restore ROS domain 29 and the other board’s peer address.
-
-```sh
-sh "$HOME/orchard-stage/replay-controls-r1/start-paused.sh"
-```
-
-On the Windows laptop, run the following from the `qnx-picar-port` checkout if the dashboard is stopped. Leave the terminal open.
+Power on the robots and let QNX join the demo network. On the Windows laptop, start the dashboard in PowerShell and leave this terminal open. If an older dashboard is already running, stop it with Ctrl+C in its terminal first.
 
 ```powershell
+Set-Location "$env:USERPROFILE\Desktop\raspberry-pi-stuff\qnx-picar-port"
 python -m lab.orchard_dashboard --picar qnxuser@192.168.2.35 --pidog qnxuser@192.168.2.40 --howl-file "..\pi_dog\pidog\sounds\howling.mp3"
 ```
 
-On another installation, start the PiCar agent with `--trajectory-patrol --start-paused` and the PiDog agent with `--inspect-on-handoff-once --start-paused`. The staged PiDog launcher also selects `--log-tilt-only` for the supervised approach. Both boards need the replay-capable orchard runtime and the same ROS domain. [Model and board setup](https://github.com/JeffinWithYa/qnx-picar-port/blob/main/docs/stage-demo.md)
+Open the [Orchard dashboard](http://127.0.0.1:8765/). Click **Connect to PiDog** on the PiDog card and **Connect to PiCar** on the PiCar card. You can start the second robot while the first is loading. Each button uses SSH to start missing services and check readiness. PiDog starts its Qwen vision server (8087) and orchard agent (8766). PiCar starts its Qwen vision server (8088), Whisper speech server (8084), and orchard agent (8766). A cold model load can take a couple of minutes.
+
+A newly started agent uses the board’s installed `~/orchard-stage/replay-controls-r1/start-paused.sh`, with ROS domain 29 and the other robot as its peer. An already-running agent keeps its current mode and activity. Wait for both live cameras and **Paused** on both cards before repositioning the robots. Use **Pause both robots** if you reconnect during an earlier run. Select **Start full demo** when ready to move.
+
+### Start PiDog directly from Windows PowerShell
+
+The following command works from any directory on this laptop. It sends the startup program from the checkout to PiDog and prints the readiness result before returning. The services stay running when SSH exits.
+
+```powershell
+Get-Content -Raw "$env:USERPROFILE\Desktop\raspberry-pi-stuff\qnx-picar-port\lab\orchard_connect.py" | ssh.exe -T -o ConnectTimeout=5 -o MACs=hmac-sha2-256 qnxuser@192.168.2.40 python3 - pidog
+```
+
+### Start PiCar directly from Windows PowerShell
+
+```powershell
+Get-Content -Raw "$env:USERPROFILE\Desktop\raspberry-pi-stuff\qnx-picar-port\lab\orchard_connect.py" | ssh.exe -T -o ConnectTimeout=5 -o MACs=hmac-sha2-256 qnxuser@192.168.2.35 python3 - picar
+```
+
+Both commands use the same startup program as the dashboard. After a cold boot, expect `Qwen ready. Orchard ready (Paused).` for PiDog and `Qwen ready. Whisper ready. Orchard ready (Paused).` for PiCar.
+
+If SSH times out, check that the board has booted and is reachable at the listed address. If the button reports an SSH authentication or host-key error, sign in once from PowerShell with `ssh.exe -o MACs=hmac-sha2-256 qnxuser@192.168.2.40` for PiDog or `ssh.exe -o MACs=hmac-sha2-256 qnxuser@192.168.2.35` for PiCar. Verify the board’s host key when prompted and configure key-based login for the dashboard’s noninteractive connection. On a service startup error, read the reported board-side log in `~/orchard-stage/replay-controls-r1/connect-*.log`, correct the problem and click **Connect** again.
+
+These commands use the staged hackathon boards’ installed model files and paused launchers. For another installation, see [model and board setup](https://github.com/JeffinWithYa/qnx-picar-port/blob/main/docs/stage-demo.md).

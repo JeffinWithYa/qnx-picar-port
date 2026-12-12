@@ -15,7 +15,10 @@
   <p id="demo-status" role="status">Connecting to the robots…</p>
 </section>
 <div id="robots"></div><p id="notice" role="status"></p></main>
-<template id="robot"><section class="robot"><header class="robot-head"><h2></h2><span class="status">Connecting</span></header>
+<template id="robot"><section class="robot"><header class="robot-head"><h2></h2>
+  <div class="connection"><span class="status">Checking status…</span><button type="button" class="connect"></button></div>
+</header>
+<p class="connection-status" role="status"></p>
 <div class="feed"><img alt=""><span class="feed-label">Waiting for camera</span></div>
 <div class="body">
   <div class="control-bar">

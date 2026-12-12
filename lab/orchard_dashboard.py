@@ -6,6 +6,7 @@ import io
 import json
 from pathlib import Path
 import subprocess
+from threading import Lock
 import time
 from urllib.error import HTTPError
 from urllib.request import Request, urlopen
@@ -17,6 +18,9 @@ ASSETS = Path(__file__).with_name("orchard_web")
 RUNBOOK = ASSETS / "demo-runbook.md"
 DEFAULT_HOWL = ASSETS.parents[2] / "pi_dog/pidog/sounds/howling.mp3"
 PORTS = {"picar": 18735, "pidog": 18740}
+CONNECT_SCRIPT = Path(__file__).with_name("orchard_connect.py")
+SSH_OPTIONS = ("-o", "BatchMode=yes", "-o", "ConnectTimeout=4", "-o", "MACs=hmac-sha2-256",
+               "-o", "ServerAliveInterval=10", "-o", "ServerAliveCountMax=3")
 FORMATS = {"index.html": "text/html", "style.css": "text/css", "app.js": "text/javascript",
            "microphone.js": "text/javascript"}
 
@@ -93,7 +97,7 @@ class Dashboard(BaseHTTPRequestHandler):
             self.send_error(403)
             return
         robot, route = self.endpoint()
-        if route not in {"voice", "command", "mode", "manual", "demo"}:
+        if route not in {"voice", "command", "mode", "manual", "demo", "connect"}:
             self.send_error(404)
             return
         try:
@@ -101,6 +105,14 @@ class Dashboard(BaseHTTPRequestHandler):
             if not 1 <= size <= (650000 if route == "voice" else 2048):
                 raise ValueError("Command too large or empty")
             data = self.rfile.read(size)
+            if route == "connect":
+                if json.loads(data) != {}:
+                    raise ValueError("Connect expects an empty JSON object")
+                status, message = self.server.connect_robot(robot)
+                result = {"robot": robot, "accepted": status == 200}
+                result["message" if status == 200 else "error"] = message
+                self.reply(json.dumps(result).encode(), status=status)
+                return
             if route == "voice":
                 with wave.open(io.BytesIO(data)) as wav:
                     if (wav.getparams()[:3] != (1, 2, 16000) or not 2400 <= wav.getnframes() <= 320000
@@ -148,7 +160,30 @@ class DashboardServer(ThreadingHTTPServer):
         self.howl_file = howl_file
         self.tunnels = {}
         self.retry_after = {}
+        self.connect_locks = {robot: Lock() for robot in hosts}
         super().__init__(address, Dashboard)
+
+    def connect_robot(self, robot):
+        if robot not in PORTS or robot not in self.hosts:
+            return 503, "No SSH destination configured for this robot"
+        lock = self.connect_locks[robot]
+        if not lock.acquire(blocking=False):
+            return 409, "A connection attempt is already running for this robot"
+        try:
+            cmd = ["ssh", "-T", *SSH_OPTIONS, "-o", "ClearAllForwardings=yes", "--",
+                   self.hosts[robot], "python3", "-", robot]
+            result = subprocess.run(cmd, input=CONNECT_SCRIPT.read_bytes(), capture_output=True,
+                                    timeout=180, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+            if result.returncode:
+                details = (result.stderr.strip() or result.stdout.strip()).decode("utf-8", "replace")
+                return 503, details[-1000:] or f"Robot launcher exited with status {result.returncode}"
+            return 200, result.stdout.decode("utf-8", "replace").strip()[-1000:] or "Robot services ready"
+        except subprocess.TimeoutExpired:
+            return 504, "Robot startup did not confirm readiness within 180 seconds"
+        except OSError as exc:
+            return 503, str(exc)
+        finally:
+            lock.release()
 
     def service_actions(self):
         # serve_forever calls this between requests even when no browser is open.
@@ -161,14 +196,16 @@ class DashboardServer(ThreadingHTTPServer):
             if now < self.retry_after.get(robot, 0):
                 continue
             self.retry_after[robot] = now + 8
-            cmd = ["ssh","-NT","-o","BatchMode=yes","-o","ExitOnForwardFailure=yes",
-                   "-o","ConnectTimeout=4","-o","MACs=hmac-sha2-256",
-                   "-o","ServerAliveInterval=10","-o","ServerAliveCountMax=3",
+            cmd = ["ssh","-NT", *SSH_OPTIONS, "-o","ExitOnForwardFailure=yes",
                    "-L",f"127.0.0.1:{PORTS[robot]}:127.0.0.1:8766"]
             if robot == "picar":
                 cmd += ["-L","127.0.0.1:18784:127.0.0.1:8084"]
-            self.tunnels[robot] = subprocess.Popen(cmd+["--",host], stdin=subprocess.DEVNULL,
-                                                   creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+            try:
+                self.tunnels[robot] = subprocess.Popen(cmd+["--",host], stdin=subprocess.DEVNULL,
+                                                       creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+            except OSError:
+                # Keep the dashboard available. A Connect request reports the SSH error.
+                continue
 
     def server_close(self):
         for tunnel in self.tunnels.values():
