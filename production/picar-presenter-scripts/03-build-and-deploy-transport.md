@@ -1,8 +1,8 @@
-# 3. Build and deploy the QNX transport
+# 3. Deploy and verify with the simulator
 
 > **Learning outcomes**
 >
-> - Deploy the PiCar software and run its diagnostics with the car stationary.
+> - Deploy the PiCar QNX port and compare simulated and live sensor readings with the car stationary.
 > - Identify the QNX services that connect the program to the Robot HAT and the Pi’s pins.
 > - Use the SEND and REPLY thread states to tell which part of a request is still waiting.
 
@@ -10,11 +10,15 @@
 
 **On screen**
 
-Show the build and deployment, then `id`, the device paths, `pidin ar` and `./picar-native --hardware doctor` on the Pi. In `File`, `QnxIo` and `transport.c`, follow the descriptor from `open()` through `devctl()`. Use separate arrows for the initial pathname lookup, `_IO_CONNECT`, `_IO_DEVCTL` and the reply. Mark `SEND`, `REPLY` and the point where the bus moves. [Lesson 3](../../docs/codelab.md#3-build-and-deploy-the-qnx-transport) · [QNX backend](../../native/qnx_io.cpp) · [C transport](../../native/transport.c)
+Show the build and deployment. Run `./picar-native doctor`, then `./picar-native --hardware doctor`. Keep both `transport` lines visible. Show `id`, the device paths and `pidin ar`. In `File`, `QnxIo` and `transport.c`, follow the descriptor from `open()` through `devctl()`. Use separate arrows for the initial pathname lookup, `_IO_CONNECT`, `_IO_DEVCTL` and the reply. Mark `SEND`, `REPLY` and the point where the bus moves. [Lesson 3](../../docs/codelab.md#3-deploy-and-verify-with-the-simulator) · [Simulator](../../native/sim_io.cpp) · [QNX backend](../../native/qnx_io.cpp) · [C transport](../../native/transport.c)
 
 **Say**
 
-> Now I’ll run `doctor`. It reads the battery voltage, the three downward-facing sensors and the distance in front of the car. It’s a way to check that the software can reach the hardware while the motors are idle. I build the car program and supporting library on the workstation, copy the bundle and unpack it in my home folder on the Pi.
+> I build the car program and its supporting library on the workstation, then copy the bundle to PiCar. In the SSH session, `tar -xf picar-qnx.tar` extracts the bundle and `cd picar-qnx` takes me into its directory.
+>
+> I run `./picar-native doctor` first. See `transport=simulated`? The C++ simulator is built into this executable. It supplies fixed inputs for the battery, three downward-facing sensors and sonar. I expect 7.74 volts and 85 centimetres every time.
+>
+> I run the same command again with `--hardware`. Now the first line says `transport=qnx`. The program reads the actual sensors through QNX while the motors stay idle. I compare the two runs and point out which readings changed.
 >
 > Before opening the devices, I can see who I’m logged in as with `id`, check the paths and permissions with `ls -l`, and use QNX’s `pidin ar` to see the running programs and how they were launched. Now the code opens `/dev/i2c1` and `/dev/gpio/msg` with `O_RDWR`, meaning it requests read and write access. If `open` succeeds, it hands back a small number called a file descriptor. I keep that number so I can use the open connection again.
 >

@@ -1,6 +1,6 @@
 # Replay the PiCar and PiDog reindeer demo
 
-Open the [Orchard dashboard](http://127.0.0.1:8765/) on the laptop. **Start full demo** arms PiDog for one new handoff, starts PiCar’s patrol, and starts one 20-second timer. When that timer expires, PiCar summons PiDog even if the deer was not confirmed, and PiDog runs the same approach and howl it uses after a sighting. A sighting does not send the handoff early. The timer does not start again until **Start full demo** is clicked for another take.
+Open [PiDog + PiCar Patrol](http://127.0.0.1:8765/) on the laptop. **Start full demo** arms PiDog for one new handoff, starts PiCar’s patrol, and starts one 20-second timer. When that timer expires, PiCar summons PiDog even if the deer was not confirmed, and PiDog runs the same approach and howl it uses after a sighting. A sighting does not send the handoff early. The timer does not start again until **Start full demo** is clicked for another take.
 
 ## Record a full take
 
@@ -39,7 +39,7 @@ Set-Location "$env:USERPROFILE\Desktop\raspberry-pi-stuff\qnx-picar-port"
 python -m lab.orchard_dashboard --picar qnxuser@192.168.2.35 --pidog qnxuser@192.168.2.40 --howl-file "..\pi_dog\pidog\sounds\howling.mp3"
 ```
 
-Open the [Orchard dashboard](http://127.0.0.1:8765/). Click **Connect to PiDog** on the PiDog card and **Connect to PiCar** on the PiCar card. You can start the second robot while the first is loading. Each button uses SSH to start missing services and check readiness. PiDog starts its Qwen vision server (8087) and orchard agent (8766). PiCar starts its Qwen vision server (8088), Whisper speech server (8084), and orchard agent (8766). A cold model load can take a couple of minutes.
+Open [PiDog + PiCar Patrol](http://127.0.0.1:8765/). Click **Connect to PiDog** on the PiDog card and **Connect to PiCar** on the PiCar card. You can start the second robot while the first is loading. Each button uses SSH to start missing services and check readiness. PiDog starts its Qwen vision server (8087) and board agent (8766). PiCar starts its Qwen vision server (8088), Whisper speech server (8084), and board agent (8766). A cold model load can take a couple of minutes.
 
 A newly started agent uses the board’s installed `~/orchard-stage/replay-controls-r1/start-paused.sh`, with ROS domain 29 and the other robot as its peer. An already-running agent keeps its current mode and activity. Wait for both live cameras and **Paused** on both cards before repositioning the robots. Use **Pause both robots** if you reconnect during an earlier run. Select **Start full demo** when ready to move.
 

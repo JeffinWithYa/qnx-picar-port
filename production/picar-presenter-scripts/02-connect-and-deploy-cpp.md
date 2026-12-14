@@ -1,4 +1,4 @@
-# 2. Connect and deploy a first C++ executable
+# 2. Build and deploy your first C++ executable
 
 > **Learning outcomes**
 >
@@ -9,11 +9,11 @@
 
 **On screen**
 
-Split the workstation terminal and target terminal. Show the SSH alias with example values. Highlight the target selector in `q++`, then `scp`, `chmod u+x` and the output. Open `lab/hello_qnx.cpp` at `uname(&target)`. [Lesson 2](../../docs/codelab.md#2-connect-and-deploy-a-first-c-executable) · [Hello source](../../lab/hello_qnx.cpp)
+Highlight the target selector in `q++`, then `scp -O` and the `ssh picar-qnx` command that sets execute permission and runs the program. Show the output beside `lab/hello_qnx.cpp` at `uname(&target)`. [Lesson 2](../../docs/codelab.md#2-build-and-deploy-your-first-c-executable) · [Hello source](../../lab/hello_qnx.cpp)
 
 **Say**
 
-> Here are two terminals. The workstation on the left builds the program. The PiCar on the right runs it. Secure Shell, or SSH, gives me an encrypted terminal session on the Pi from here. I use `picar-qnx` as a short name that points to the board’s network address. I’ve changed the initial password and set up key access. If you see `MACs` in the SSH settings, that means message authentication codes, the checks SSH uses to detect changes to its messages.
+> I’m using the `picar-qnx` name we tested in lesson 1. From the same workstation terminal I can build the program locally, transfer it and run it on PiCar.
 >
 > The first program is small on purpose. I ask the build tools to turn my C++ source into instructions for the Pi. Since I’m building on one computer for another, this is called cross-compiling. `q++` is the QNX command that drives the compiler. `-Vgcc_ntoaarch64le` picks the QNX target for the Pi’s 64-bit Arm processor, also called AArch64. Little-endian means the least significant byte of a multi-byte value comes first in memory.
 >

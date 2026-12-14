@@ -7,7 +7,9 @@ can use the compatibility API `from picarx import Picarx`.
 
 Start with the [browser codelab](https://jeffinwithya.github.io/qnx-picar-port/)
 for flashing, native C++ deployment, a chapter per peripheral, a hands-on
-camera driver lab, an on-device llama.cpp mission, ROS 2 coordination with PiDog,
+camera driver lab, [local LLM integration](docs/codelab.md#12-integrate-a-local-llm-on-picar),
+[voice and vision](docs/codelab.md#13-give-the-picar-a-local-llm-mission), the ROS 2 orchard patrol with the [PiDog codelab](https://jeffinwithya.github.io/qnx-pidog-port/),
+[deploying PiDog + PiCar Patrol](docs/codelab.md#141-deploy-pidog--picar-patrol),
 a [Mender configuration update with verified rollback](docs/codelab.md#15-update-picar-motor-duty-over-the-air-with-mender),
 and a [30-second drive that tests the ultrasonic stop after an agent crash](docs/codelab.md#16-stop-picar-after-the-agent-crashes).
 The [compatibility matrix](docs/compatibility.md) tracks physical coverage.
@@ -152,10 +154,30 @@ Whisper Tiny English transcribes the command. Qwen3.5-0.8B infers which actions
 the operator wants and under what conditions. It inspects a PiCar snapshot for
 the requested subject and reads each tool result before choosing the next call.
 The native controller steers along the tape and checks the floor and sonar.
-Chapter 14 builds the typed ROS 2 nodes on QNX. Use
-the [codelab](docs/codelab.md) for packages and commands.
+In [chapter 14](docs/codelab.md#14-coordinate-picar-and-pidog-over-ros-2), replay
+the orchard patrol in the browser and run two C++ nodes on one or two QNX boards.
+PiCar requests an inspection over ROS 2. PiDog measures the simulated range,
+walks to a 10 cm gap, sits and howls before replying.
+Steps 7 and 8 switch to the dashboard for a supervised run on the physical
+robots. Use **Pause both robots** when PiDog finishes. PiCar can keep driving.
 For two consecutive spoken missions with the same PiCar coordinator and PiDog
 station, follow the [voice-to-vision demo](docs/stage-demo.md).
+
+## Codelab videos
+
+From this repo, run `python scripts/build_codelab.py` and open
+`build/codelab/index.html`. The builder looks for the finished MP4s in
+`../PiDog-Walkthrough`. Set `CODELAB_VIDEO_DIR` to use another folder with
+the same filenames. Keep the original recordings outside Git. Local videos
+are copied into the ignored `build/codelab/videos` folder.
+
+GitHub Pages uses the YouTube IDs in [videos.json](codelab/videos.json).
+PiCar and PiDog share the flash, SSH, boot and Orchard Patrol videos.
+The player loads YouTube only when you select a video. A local build uses
+the MP4 when available and keeps a **Watch on YouTube** link in the player.
+To preview the hosted version, build into a fresh output folder with
+`CODELAB_VIDEO_DIR` set to an empty directory. When replacing a video,
+upload any matching [WebVTT file](codelab/videos) as English captions.
 
 ## Upstream and license
 

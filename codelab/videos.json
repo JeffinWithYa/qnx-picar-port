@@ -1,0 +1,30 @@
+{
+  "flash": {
+    "title": "Flash QNX and connect to Wi-Fi",
+    "note": "The Pi 5 setup is the same on both robots. Use your own Wi-Fi settings and PiCar’s address.",
+    "duration": "1:47",
+    "file": "PiDog - Flash QNX and Set Up Wi-Fi.mp4",
+    "youtube": "ulDypMRribg"
+  },
+  "ssh": {
+    "title": "Connect over SSH",
+    "note": "The recording uses PiDog. For PiCar, use your car’s IP address and save the shortcut as picar-qnx.",
+    "duration": "3:56",
+    "file": "PiDog - Set Up SSH on the Raspberry Pi.mp4",
+    "youtube": "mIVJ2l8l9q4"
+  },
+  "boot": {
+    "title": "How QNX boots on the Raspberry Pi 5",
+    "note": "Follow the handoff from the Pi firmware to the QNX kernel and see where the boot image lives.",
+    "duration": "2:10",
+    "file": "QNX-Boot-Film/QNX-Pi5.mp4",
+    "youtube": "xdxbS7T7VM0"
+  },
+  "orchard": {
+    "title": "PiCar and PiDog on patrol",
+    "note": "Watch the real ROS 2 handoff from two angles, then listen for PiDog’s howl.",
+    "duration": "0:42",
+    "file": "Orchard Patrol.mp4",
+    "youtube": "g1R4NR2p5EA"
+  }
+}

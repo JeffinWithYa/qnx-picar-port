@@ -224,7 +224,7 @@ def main():
     args = p.parse_args()
     with DashboardServer(("127.0.0.1", args.port), {"picar": args.picar, "pidog": args.pidog}, args.howl_file) as server:
         server.service_actions()
-        print(f"Orchard dashboard: http://127.0.0.1:{args.port}/", flush=True)
+        print(f"PiDog + PiCar Patrol: http://127.0.0.1:{args.port}/", flush=True)
         server.serve_forever()
 
 

@@ -1,6 +1,7 @@
 "use strict";
 
 const lessons = [...document.querySelectorAll("[data-lesson]")];
+const filmViewer = document.querySelector(".film-viewer");
 const steps = [...document.querySelectorAll("[data-step]")];
 const storageKey = "qnx-picar-codelab-v1";
 const progress = document.querySelector("#lesson-progress");
@@ -51,6 +52,7 @@ function updateProgress() {
 }
 
 function showLesson(index, focus = false) {
+  if (filmViewer.open) filmViewer.close();
   active = index;
   const lesson = lessons[index];
   for (const [lessonIndex, item] of lessons.entries()) {
@@ -60,6 +62,12 @@ function showLesson(index, focus = false) {
     else steps[lessonIndex].removeAttribute("aria-current");
   }
   setOutline(false);
+  // A deep link can open a lesson below the visible part of the desktop outline.
+  const step = steps[index];
+  if (step.offsetTop < sidebar.scrollTop ||
+      step.offsetTop + step.offsetHeight > sidebar.scrollTop + sidebar.clientHeight) {
+    sidebar.scrollTop = step.offsetTop - (sidebar.clientHeight - step.offsetHeight) / 2;
+  }
   position.textContent = "Lesson " + (index + 1) + " of " + lessons.length;
   next.textContent = index === lessons.length - 1 ? "Finish codelab" : "Next lesson";
   previous.disabled = index === 0;
@@ -156,6 +164,135 @@ function copyButton(code, label) {
     reset = setTimeout(() => { copy.textContent = "Copy"; }, 1800);
   });
   return copy;
+}
+
+function setupWalkthroughs() {
+  const screen = filmViewer.querySelector(".film-screen");
+  const heading = filmViewer.querySelector("#film-heading");
+  const note = filmViewer.querySelector(".film-note");
+  const positions = new Map();
+  filmViewer.addEventListener("close", () => {
+    const video = screen.querySelector("video");
+    if (video) {
+      video.pause();
+      if (video.currentTime) positions.set(video.src, video.ended ? 0 : video.currentTime);
+      video.removeAttribute("src");
+      video.load();
+    }
+    screen.replaceChildren();
+  });
+  filmViewer.addEventListener("click", event => {
+    if (event.target === filmViewer) filmViewer.close();
+  });
+  for (const card of document.querySelectorAll(".walkthrough")) {
+    const { movie, subtitles, youtube } = card.dataset;
+    card.addEventListener("click", () => {
+      // File URLs have no HTTP referrer for the YouTube embed.
+      const watchURL = "https://youtu.be/" + youtube;
+      if (!movie && location.protocol === "file:") {
+        window.open(watchURL, "_blank", "noopener");
+        return;
+      }
+      heading.textContent = card.querySelector("strong").textContent;
+      note.textContent = card.querySelector(".film-info > span:last-child").textContent;
+      if (youtube) {
+        const link = document.createElement("a");
+        link.href = watchURL;
+        link.target = "_blank";
+        link.rel = "noopener noreferrer";
+        link.textContent = "Watch on YouTube";
+        note.append(" ", link);
+      }
+      filmViewer.showModal();
+      if (!movie) {
+        const embed = document.createElement("iframe");
+        embed.title = heading.textContent;
+        embed.allow = "autoplay; encrypted-media; picture-in-picture; fullscreen";
+        embed.allowFullscreen = true;
+        embed.referrerPolicy = "strict-origin-when-cross-origin";
+        embed.src = "https://www.youtube-nocookie.com/embed/" + youtube + "?autoplay=1&playsinline=1";
+        screen.replaceChildren(embed);
+        return;
+      }
+      const video = document.createElement("video");
+      video.controls = true;
+      video.playsInline = true;
+      video.setAttribute("aria-label", heading.textContent);
+      video.poster = card.querySelector("img").src;
+      if (subtitles) {
+        const track = document.createElement("track");
+        const soundCues = movie === "videos/orchard.mp4";
+        track.kind = soundCues ? "captions" : "subtitles";
+        track.label = soundCues ? "English sound cues" : "English narration";
+        track.srclang = "en";
+        track.src = subtitles;
+        track.default = !soundCues;
+        video.append(track);
+      }
+      video.src = movie;
+      if (positions.has(video.src)) video.currentTime = positions.get(video.src);
+      video.addEventListener("error", () => {
+        if (!video.isConnected) return;
+        const link = document.createElement("a");
+        link.href = movie;
+        link.textContent = "Open the MP4";
+        link.target = "_blank";
+        note.prepend("This browser couldn’t play the video. ", link, ". ");
+      });
+      screen.replaceChildren(video);
+      video.play().catch(() => {}); // Native controls remain available if autoplay is restricted.
+    });
+  }
+}
+
+function setupOverviewMotion() {
+  const poster = document.querySelector(".hero-motion source");
+  const button = document.querySelector(".hero-motion button");
+  const reducedMotion = window.matchMedia(poster.media);
+  function setPaused(paused) {
+    poster.media = paused ? "all" : "not all";
+    button.classList.toggle("paused", paused);
+    button.setAttribute("aria-label", paused ? "Play animation" : "Pause animation");
+  }
+  setPaused(reducedMotion.matches);
+  reducedMotion.addEventListener("change", event => setPaused(event.matches));
+  button.addEventListener("click", () => setPaused(poster.media !== "all"));
+  button.hidden = false;
+}
+
+function setupScreenshotViewer() {
+  const viewer = document.querySelector(".shot-viewer");
+  if (!viewer?.showModal) return;
+  const canvas = viewer.querySelector(".shot-canvas");
+  const preview = canvas.querySelector("img");
+  const zoom = viewer.querySelector("[data-zoom]");
+  new ResizeObserver(() => {
+    zoom.hidden = !canvas.classList.contains("actual-size") && preview.clientWidth >= preview.naturalWidth;
+  }).observe(preview);
+  function setZoom(actual) {
+    canvas.classList.toggle("actual-size", actual);
+    zoom.textContent = actual ? "Fit to screen" : "Actual size";
+    canvas.scrollTo(0, 0);
+  }
+  zoom.addEventListener("click", () => setZoom(!canvas.classList.contains("actual-size")));
+  viewer.addEventListener("click", event => {
+    if (event.target === viewer) viewer.close();
+  });
+  for (const figure of document.querySelectorAll(".setup-shot")) {
+    const image = figure.querySelector("img");
+    const button = document.createElement("button");
+    button.type = "button";
+    button.textContent = "Enlarge";
+    button.setAttribute("aria-label", "Enlarge screenshot. " + image.alt);
+    button.setAttribute("aria-haspopup", "dialog");
+    button.addEventListener("click", () => {
+      preview.src = image.src;
+      preview.alt = image.alt;
+      setZoom(false);
+      viewer.showModal();
+    });
+    figure.querySelector("figcaption").append(button);
+  }
 }
 
 function addCopyButtons() {
@@ -285,6 +422,9 @@ const initialIndex = lessonIndex(requested || (typeof saved.active === "string" 
 document.body.classList.add("is-enhanced");
 document.querySelector(".pager").hidden = false;
 mobileToggle.hidden = false;
+setupOverviewMotion();
+setupScreenshotViewer();
+setupWalkthroughs();
 addCopyButtons();
 addPlatformTabs();
 updatePwm();

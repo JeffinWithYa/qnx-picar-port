@@ -4,6 +4,8 @@ import argparse
 from collections import defaultdict
 from dataclasses import dataclass, field
 from html import escape
+import json
+import os
 from pathlib import Path
 import re
 from shutil import copy2
@@ -24,9 +26,9 @@ FOOTNOTE_DEF = re.compile(r"^\[\^(\d+)\]:[ \t]+(.+?)[ \t]*$", re.M)
 FOOTNOTE_MARK = re.compile(r"\[\^(\d+)\]")
 HTML_IMAGE = re.compile(r'(<img\b[^>]*\bsrc=")([^"]+)(")', re.I)
 TOPICS = {
-    "1": ("Setup", "Flash QNX"),
-    "2": ("Setup", "Connect and deploy C++"),
-    "3": ("Setup", "Build and deploy"),
+    "1": ("Setup", "Flash QNX, Wi-Fi and SSH"),
+    "2": ("Setup", "Build and deploy C++"),
+    "3": ("Setup", "Deploy and simulate"),
     "4": ("Peripherals", "Battery ADC"),
     "5": ("Peripherals", "Grayscale and cliff"),
     "6": ("Peripherals", "Ultrasonic ranging"),
@@ -36,14 +38,22 @@ TOPICS = {
     "10": ("Multimedia", "Speaker and microphone"),
     "11": ("Multimedia", "Camera and QNX pulses"),
     "11.1": ("Driver development", "Write a QNX camera driver"),
-    "13": ("Local LLM Integration", "Voice and vision on PiCar"),
-    "14": ("Local LLM Integration", "Multi-robot collaboration over ROS 2"),
+    "12": ("Local LLM Integration", "Run a local LLM on PiCar"),
+    "13": ("Local LLM Integration", "Voice and vision with an LLM"),
+    "14": ("Robot coordination", "Multi-robot collaboration over ROS 2"),
+    "14.1": ("Web app", "Deploy PiDog + PiCar Patrol"),
     "15": ("Deployment", "OTA updates with Mender"),
     "16": ("Fault tolerance", "Obstacle stop after an agent crash"),
 }
 MARKDOWN = MarkdownIt("commonmark").enable("table")
+# Retain bookmarks and saved progress when setup lessons are retitled.
+SETUP_IDS = {
+    "1": "1-flash-qnx-on-the-raspberry-pi",
+    "2": "2-connect-and-deploy-a-first-c-executable",
+    "3": "3-build-and-deploy-the-qnx-transport",
+}
 PLATFORM_SHELLS = {
-    "Windows": {"bat": "Command Prompt", "git-bash": "Git Bash", "wsl": "WSL · Bash"},
+    "Windows": {"powershell": "PowerShell", "bat": "Command Prompt", "git-bash": "Git Bash", "wsl": "WSL · Bash"},
     "Linux": {"sh": "Bash"},
 }
 
@@ -259,16 +269,20 @@ def load_lessons():
         if not label:
             pending = (slug(heading), body)
             continue
-        aliases = []
+        heading_id = slug(heading)
+        anchor = SETUP_IDS.get(key, heading_id)
+        aliases = [heading_id] if anchor != heading_id else []
         if key == "2":
             aliases.append("2-connect-and-deploy-a-first-script")
+        if key == "14.1":
+            aliases.append("141-deploy-the-orchard-dashboard")
         if pending:
             parent, lead = pending
             body = "\n\n".join(part for part in (lead, body) if part)
             aliases.append(parent)
             pending = None
-        module = {"7": "pwm.html", "11.1": "driver.html"}.get(key, "")
-        lessons.append(Lesson(slug(heading), lesson_title, label, group, body, aliases, module))
+        module = {"7": "pwm.html", "11.1": "driver.html", "14": "patrol.html"}.get(key, "")
+        lessons.append(Lesson(anchor, lesson_title, label, group, body, aliases, module))
     if seen != TOPICS.keys() or pending:
         raise ValueError("the web lesson map does not match the Markdown headings")
     return summary, lessons
@@ -286,19 +300,102 @@ def lesson_navigation(lessons):
                    for name, items in groups.items())
 
 
+def format_steps(body, anchor):
+    """Give each numbered heading a link and keep the lesson outline in source order."""
+    links = []
+
+    def heading(match):
+        existing_id, number, title = match.groups()
+        if number != str(len(links) + 1):
+            raise ValueError(f"{anchor}: expected step {len(links) + 1}, found {number}")
+        target = existing_id or f"{anchor}-step-{number}"
+        links.append(f'<li><a href="#{target}">{title}</a></li>')
+        return (f'<h3 class="lesson-step" id="{target}" tabindex="-1">'
+                f'<span class="step-number">Step {number}</span> <span>{title}</span></h3>')
+
+    body = re.sub(r'^<h3(?: id="([\w-]+)")?>Step (\d+)\. (.+?)</h3>$',
+                  heading, body, flags=re.M)
+    if not links:
+        raise ValueError(f"{anchor}: missing numbered steps")
+    menu = ('<details class="step-index"><summary>Jump to a step'
+            f'<span>{len(links)} steps</span></summary><ol>{"".join(links)}</ol></details>\n')
+    if body.startswith('<section class="learning-outcomes"'):
+        return body.replace("</section>", "</section>\n" + menu, 1)
+    return menu + body
+
+
+VIDEO_ROOT = Path(os.environ.get("CODELAB_VIDEO_DIR", ROOT.parent / "PiDog-Walkthrough"))
+VIDEOS = json.loads((ASSETS / "videos.json").read_text(encoding="utf-8"))
+VIDEO_FILES = {}
+
+
+def video_card(match):
+    """Use local recordings for offline builds and optional YouTube IDs on the web."""
+    key = match[1]
+    clip = VIDEOS[key]
+    movie = VIDEO_ROOT / clip["file"]
+    youtube = clip["youtube"]
+    if youtube and not re.fullmatch(r"[A-Za-z0-9_-]{11}", youtube):
+        raise ValueError(f"Expected a YouTube video ID for {key}")
+    source = f'data-youtube="{youtube}"' if youtube else ""
+    if movie.is_file():
+        relative = f"videos/{key}.mp4"
+        VIDEO_FILES[relative] = movie
+        source += f' data-movie="{relative}"'
+        subtitles = ASSETS / "videos" / f"{key}.vtt"
+        if subtitles.is_file():
+            # Local file:// pages cannot reliably load a sibling WebVTT file.
+            track = quote(subtitles.read_text(encoding="utf-8"))
+            source += f' data-subtitles="data:text/vtt;charset=utf-8,{track}"'
+    elif not youtube:
+        return ""  # A source-only checkout still has the complete written lab.
+    image = publish_image(f"../codelab/videos/{key}.jpg")
+    title = escape(clip["title"])
+    label = "Animated guide" if key in {"boot", "imu"} else "Video walkthrough"
+    if key == "orchard":
+        label = "Hardware demo"
+    return (
+        f'<button class="walkthrough" type="button" {source} aria-haspopup="dialog" '
+        f'aria-label="Play {title}, {escape(clip["duration"])}" aria-describedby="video-{key}-note">'
+        f'<span class="film-thumb"><img src="{image}" alt="" width="640" height="360" loading="lazy">'
+        '<span class="film-play" aria-hidden="true"></span>'
+        f'<span class="film-time">{escape(clip["duration"])}</span></span>'
+        f'<span class="film-info"><span class="film-label">{label}</span>'
+        f'<strong>{title}</strong><span id="video-{key}-note">{escape(clip["note"])}</span></span></button>'
+    )
+
+
+def copy_videos(output):
+    for relative, source in VIDEO_FILES.items():
+        dest = output / relative
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        if dest.is_file() and dest.stat().st_size == source.stat().st_size and (
+                dest.stat().st_mtime_ns == source.stat().st_mtime_ns):
+            continue
+        copy2(source, dest)
+
+
 def render_lesson(index, lesson, summary):
     aliases = "".join(f'<span id="{escape(alias)}" class="anchor"></span>' for alias in lesson.aliases)
     title = escape(lesson.title)
     if index == 0:
         lead = Template((ASSETS / "overview.html").read_text(encoding="utf-8")).substitute(
-            title=title, summary=render_markdown(summary))
+            title=title, summary=render_markdown(summary),
+            motion=publish_image("../production/media/picar-overview.gif"),
+            poster=publish_image("../production/media/picar-overview.jpg"))
     else:
         lead = (f'<header class="lesson-heading"><p class="eyebrow">{escape(lesson.group)}</p>'
                 f'<h2 tabindex="-1" data-focus>{title}</h2></header>')
     body = render_markdown(lesson.body, lesson.anchor)
+    body = re.sub(r"<!-- video:([a-z]+) -->", video_card, body)
     if lesson.module:
         exercise = (ASSETS / lesson.module).read_text(encoding="utf-8")
-        body += exercise
+        marker = f"<!-- codelab:{Path(lesson.module).stem} -->"
+        if body.count(marker) != 1:
+            raise ValueError(f"{lesson.anchor}: expected one {marker}")
+        body = body.replace(marker, exercise)
+    if index != 0:
+        body = format_steps(body, lesson.anchor)
     return (f'<section class="lesson" id="{escape(lesson.anchor)}" data-lesson '
             f'data-title="{title}" aria-label="{title}">{aliases}{lead}'
             f'<div class="lesson-body">{body}</div></section>')
@@ -306,6 +403,7 @@ def render_lesson(index, lesson, summary):
 
 def build(output):
     IMAGE_FILES.clear()
+    VIDEO_FILES.clear()
     summary, lessons = load_lessons()
     template = Template((ASSETS / "index.html").read_text(encoding="utf-8"))
     page = template.substitute(
@@ -315,8 +413,9 @@ def build(output):
         total=len(lessons),
     )
     output.mkdir(parents=True, exist_ok=True)
+    copy_videos(output)
     (output / "index.html").write_text(page, encoding="utf-8", newline="\n")
-    for filename in ("site.css", "site.js"):
+    for filename in ("site.css", "site.js", "patrol.css", "patrol.js"):
         copy2(ASSETS / filename, output / filename)
     if IMAGE_FILES:
         (output / "images").mkdir(parents=True, exist_ok=True)
