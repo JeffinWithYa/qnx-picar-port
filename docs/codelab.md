@@ -1888,6 +1888,11 @@ Open <http://127.0.0.1:8767/> in a new tab. The dashboard forwards each board’
 - **Staged for the demo** If PiCar has the [demo models](../lab/orchard_connect.py) and `~/orchard-stage/replay-controls-r1/start-paused.sh`, click **Connect to PiCar** to start missing services. Continue with step 4.
 - **Fresh installation** Start the agent manually in step 3.
 
+<figure class="setup-shot">
+<figcaption><span>The demo shows both robots connected. For this check, you only need <strong>PiCar</strong> on the left.</span></figcaption>
+<img src="../production/media/patrol-dashboard.png" width="1200" height="756" alt="PiDog + PiCar Patrol dashboard with PiCar’s feed on the left, PiDog’s on the right and Pause both robots in the upper right.">
+</figure>
+
 ### Step 3. Start the PiCar agent paused on a fresh installation
 
 **On PiCar** Open `ssh picar-qnx` in another terminal. Stop other camera and motion programs. Use the [camera bundle](#11-follow-camera-data-through-qnx-pulses), NumPy, `libturbojpeg.so.0` and [ROS 2 Jazzy](#14-coordinate-picar-and-pidog-over-ros-2). Keep the rear wheels raised. Set the HAT revision, camera unit and path to your [measured floor settings](#5-interpret-three-reflectance-channels). Leave this terminal open.
@@ -1907,6 +1912,11 @@ The paused camera check needs no model. For later [voice and vision tasks](#13-g
 ### Step 4. Verify the camera feed and close the session
 
 **Checkpoint** Look for **Paused** and **Live camera** on PiCar’s card. Move an object in front of the camera and verify that the picture changes. Leave the motion and demo buttons untouched. If PiCar stays **Disconnected**, try `ssh -o BatchMode=yes picar-qnx pidin info` and check the agent terminal. PiDog can stay disconnected for this check.
+
+<figure class="setup-shot">
+<figcaption><span>PiCar’s camera keeps streaming while the car is <strong>Paused</strong>. Look for <strong>Live camera</strong> in the lower left.</span></figcaption>
+<img src="../production/media/patrol-picar-camera.png" width="578" height="410" alt="PiCar’s card shows Paused next to Connect to PiCar, with a live view of the wooden deer and trees.">
+</figure>
 
 When you finish, press Ctrl+C in the laptop terminal to close the dashboard and SSH tunnels. Stop the agent separately with Ctrl+C in its SSH session. Services started by **Connect** keep running on the board.
 

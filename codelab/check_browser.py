@@ -90,7 +90,7 @@ def desktop(browser, url):
             expect(players).to_have_count(0)
             expect(card).to_be_focused()
         expect(page.locator(".imager-guide img")).to_have_count(6)
-        shots = page.locator(".setup-shot img")
+        shots = page.locator("[data-lesson]:visible .setup-shot img")
         expect(shots).to_have_count(9)
         assert shots.evaluate_all("images => images.every(img => img.alt && img.naturalWidth > 0)")
         page.locator(".imager-guide button").first.click()
@@ -207,6 +207,9 @@ def local_links(browser):
         expect(lesson).to_contain_text("ros2 run qnx_robot_mission patrol_sim picar")
         lesson.get_by_role("link", name="PiDog + PiCar Patrol dashboard").click()
         expect(lesson).to_have_id("141-deploy-pidog--picar-patrol")
+        patrol_shots = lesson.locator(".setup-shot img")
+        expect(patrol_shots).to_have_count(2)
+        assert patrol_shots.evaluate_all("images => images.every(img => img.alt && img.naturalWidth > 0)")
         expect(lesson).to_contain_text("lab.orchard_node picar --start-paused")
         expect(lesson.get_by_role("link", name="http://127.0.0.1:8767/")).to_have_attribute(
             "href", "http://127.0.0.1:8767/")
