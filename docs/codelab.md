@@ -10,6 +10,8 @@
 > - Deliver a motor configuration update to PiCar over the network and verify rollback.
 > - Verify that the ultrasonic controller stops PiCar after the local AI agent crashes.
 
+<!-- video:overview -->
+
 <h3 id="overview-step-1">How PiCar-X works on QNX</h3>
 
 We ported the driving and sensor controls from SunFounder’s original PiCar-X kit libraries to QNX 8. On Raspberry Pi OS, the **PiCar-X** Python library provides car commands such as `set_dir_servo_angle(10)`. It uses SunFounder’s **Robot HAT** library to send that steering command to the servo through the add-on board. Our port keeps familiar Python calls and implements the hardware access through QNX device services.
