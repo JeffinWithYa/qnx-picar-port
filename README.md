@@ -5,6 +5,13 @@ The C++ controller uses QNX resource managers for I²C and GPIO, and QNX
 timer pulses for its feedback loop. Existing SunFounder Python scripts
 can use the compatibility API `from picarx import Picarx`.
 
+**[Start the PiCar-X codelab](https://jeffinwithya.github.io/qnx-picar-port/)** · [Watch the hackathon submission on YouTube (2:55)](https://youtu.be/13ix7YNEkto) · [PiDog README](https://github.com/JeffinWithYa/qnx-pidog-port/blob/main/README.md)
+
+<p align="center">
+  <a href="https://jeffinwithya.github.io/qnx-picar-port/"><img src="production/media/picar-overview.gif" width="49%" alt="PiCar-X turns and drives toward the camera on a marked course. Open the PiCar-X codelab."></a>
+  <a href="https://youtu.be/13ix7YNEkto"><img src="codelab/videos/overview.jpg" width="49%" alt="Watch PiDog and PiCar-X in the QNX Global Hackathon submission on YouTube."></a>
+</p>
+
 Start with the [browser codelab](https://jeffinwithya.github.io/qnx-picar-port/)
 for flashing, native C++ deployment, a chapter per peripheral, a hands-on
 camera driver lab, [local LLM integration](docs/codelab.md#12-integrate-a-local-llm-on-picar),
